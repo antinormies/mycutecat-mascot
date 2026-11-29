@@ -6,12 +6,16 @@ overlay at the bottom edge of the KDE desktop, reacting to global typing and to 
 on the machine, fully offline, light in memory. User asked explicitly for Rust or C++ for the
 3D backend → C++20 (Rust toolchain absent).
 
-## Current state
-- Platform de-risked: GTK3 + GtkGLArea with RGBA visual, `GDK_BACKEND=x11`, bottom placement,
-  keep-above over maximized Chrome, input shape, GL 4.6/Mesa on UHD 620. Prototype triangle works.
-- Project skeleton, vendored deps, shared headers and Makefile in place (no implementation yet).
-- Model inspected; facts are in `.team/project.md`.
-- Typing permission (udev uaccess rule) not installed yet; will be done by the lead at install.
+## Current state (final)
+- All units complete. Installed at `~/.local/opt/catmascot`, launcher/icon/autostart installed,
+  app runs transparently at the bottom edge (360x620 physical, 3/4 camera, 0.75 default zoom).
+- Final seated pose: knees drawn up together, feet at the edge, skirt falls naturally, forearms
+  rolled palms-down. Clock timers (sleep/fidget/auto-sing) are seeded on the first frame.
+- Audit fixes applied: safe GL teardown on a lost single-instance race; atomic flock single-instance
+  lock; 25 ms IPC reads; deferred config writes; forced GDK_BACKEND=x11; build-tree model path;
+  `--run` exposed. Idle ~5.5% of one core at 30 fps, PSS ~73 MB.
+- **Typing permission (udev uaccess rule) is NOT installed yet.** Music/idle/CLI work; global
+  typing is the only remaining setup step (`sudo scripts/enable-typing-sense.sh`, then restart).
 
 ## Decisions
 - C++20 for the whole 3D core and app; no Rust toolchain installed and GTK3 window proven.
@@ -39,7 +43,8 @@ sets `GDK_SCALE=2` before `gtk_init` unless already set, so it renders crisply a
 Default window: **360×620 physical (180×310 logical)** at bottom-center of the monitor
 work area (bottom edge free; KDE panel is at the top). The visible cat is ~440 px tall
 (~22% of the 2000 px screen), with the remaining top area transparent headroom for
-speech bubbles. Mouse wheel over the cat scales it 0.75–1.4× (persisted). Input shape:
+speech bubbles. Mouse wheel over the cat scales it 0.75–1.25× (persisted; the camera keeps the
+bottom of the view anchored to the screen edge at every zoom). Input shape:
 ~110×210 logical around the cat, everything else click-through.
 Camera framing: eye (0,1.27,4.2), target (0,1.12,0), fov 32°, so the 1.7 m cat sits
 bottom-anchored with bubble space above. Bubbles are rendered at physical resolution
@@ -51,11 +56,11 @@ with the same camera.
 |---|---|---|---|
 | core-3d | done | src/model.cpp, src/render.cpp, tools/preview.cpp | **done**, commit d5b50ae |
 | senses | done | src/keys.cpp, src/audio.cpp, src/react.cpp, tools/senses_test.cpp | **done**, commit d79011e |
-| config/ipc | lead | src/config.*, src/ipc.* | done (builds clean) |
-| anim | running (files present) | src/anim.cpp + tools/anim_preview.cpp | build-anim; visual fixes queued (typing paws too high) |
+| config/ipc | lead | src/config.*, src/ipc.* | done + audit hardening |
+| anim | done | src/anim.cpp + tools/anim_preview.cpp | **done**, final pose/timers |
 | overlay | done | src/overlay.cpp + tools/overlay_test.cpp | **done**, commit 5f12bb6 |
-| ui | **running now** | src/main.cpp only | integration of all modules |
-| install | lead | scripts, icon, desktop entry, autostart, udev, verification | icon done; scripts ready |
+| ui | done | src/main.cpp | **done**, installed; audit fixes |
+| install | lead | scripts, icon, desktop entry, autostart, udev, verification | installed; typing rule pending user sudo |
 
 ## Anim review notes (lead, current build)
 - All 8 modes render, skin finite, update 0.05–0.06 ms. Sit/typing/sleep are waist-up at the screen
@@ -95,6 +100,7 @@ build/senses_test --audio --seconds 3
 Lead verifies PNGs visually, screenshots the composited overlay with spectacle, measures RSS
 and CPU, and runs the typing test after the udev rule is installed.
 
-## Open questions
-- Exact overlay size/position: start 460x640 at bottom-center, tune against the 3000x2000 screen.
-- Whether the typeable device set needs hotplug rescanning (nice-to-have).
+## Open items
+- **Only remaining:** the user must run `sudo scripts/enable-typing-sense.sh` once; then restart
+  the app (or toggle Typing reactions) so KeyListener rescans the newly ACL'd keyboards.
+- Optional polish, not blocking: typed "run" still maps to Walk (CLI `--run` reaches the Running clip).

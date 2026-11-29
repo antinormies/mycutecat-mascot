@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -120,9 +122,11 @@ bool ipcSend(const std::string& command, std::string* reply, std::string* error)
 
 struct IpcServer::Impl {
     int fd = -1;
+    int lockFd = -1;
     guint source = 0;
     Handler handler;
     std::string path;
+    std::string lockPath;
 
     static gboolean onReadable(gint fd, GIOCondition condition, gpointer data) {
         auto* self = static_cast<Impl*>(data);
@@ -140,7 +144,7 @@ struct IpcServer::Impl {
             // One small command per connection; wait briefly for the newline.
             pollfd pfd{client, POLLIN, 0};
             std::string line;
-            if (::poll(&pfd, 1, 250) > 0) {
+            if (::poll(&pfd, 1, 25) > 0) {
                 char buffer[4096];
                 for (;;) {
                     const ssize_t got = ::recv(client, buffer, sizeof(buffer) - 1, 0);
@@ -188,6 +192,29 @@ bool IpcServer::start(Handler handler, std::string* error) {
         return false;
     }
 
+    // Atomic single-instance guard: probe-then-bind has a race where two
+    // simultaneous launches both unlink and bind, stealing each other's path.
+    const std::string lockPath = path + ".lock";
+    const int lockFd = ::open(lockPath.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (lockFd < 0) {
+        if (error) {
+            *error = std::string("lock: ") + std::strerror(errno);
+        }
+        return false;
+    }
+    if (::flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
+        const int saved = errno;
+        ::close(lockFd);
+        if (error) {
+            *error = (saved == EWOULDBLOCK || saved == EAGAIN)
+                         ? "another CatMascot instance is already running"
+                         : std::string("flock: ") + std::strerror(saved);
+        }
+        return false;
+    }
+    impl_->lockFd = lockFd;
+    impl_->lockPath = lockPath;
+
     // Refuse to steal a live instance's socket.
     {
         const int probe = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -199,6 +226,9 @@ bool IpcServer::start(Handler handler, std::string* error) {
                 if (error) {
                     *error = "another CatMascot instance is already running";
                 }
+                ::close(lockFd);
+                impl_->lockFd = -1;
+                impl_->lockPath.clear();
                 return false;
             }
         }
@@ -217,6 +247,9 @@ bool IpcServer::start(Handler handler, std::string* error) {
             *error = std::string("bind: ") + std::strerror(errno);
         }
         ::close(fd);
+        ::close(lockFd);
+        impl_->lockFd = -1;
+        impl_->lockPath.clear();
         return false;
     }
     ::chmod(path.c_str(), 0600);
@@ -226,6 +259,9 @@ bool IpcServer::start(Handler handler, std::string* error) {
         }
         ::close(fd);
         ::unlink(path.c_str());
+        ::close(lockFd);
+        impl_->lockFd = -1;
+        impl_->lockPath.clear();
         return false;
     }
 
@@ -248,6 +284,10 @@ void IpcServer::stop() {
     if (!impl_->path.empty()) {
         ::unlink(impl_->path.c_str());
         impl_->path.clear();
+    }
+    if (impl_->lockFd >= 0) {
+        ::close(impl_->lockFd);
+        impl_->lockFd = -1;
     }
     impl_->handler = nullptr;
 }

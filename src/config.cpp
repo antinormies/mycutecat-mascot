@@ -239,6 +239,7 @@ std::string Config::resolveModelPath() const {
     if (!dir.empty()) {
         candidates.push_back(dir + "/../share/cat.glb");
         candidates.push_back(dir + "/assets/cat.glb");
+        candidates.push_back(dir + "/../assets/cat.glb");
         candidates.push_back(dir + "/../../assets/cat.glb");
     }
     candidates.emplace_back("assets/cat.glb");

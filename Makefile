@@ -4,7 +4,7 @@ BASE_FLAGS := -std=c++20 -O2 -g -Wall -Wextra -Wno-unused-parameter -Ithird_part
 CXXFLAGS ?= $(BASE_FLAGS)
 CXXFLAGS += $(shell pkg-config --cflags $(PKGS))
 LDLIBS := $(shell pkg-config --libs $(PKGS)) -lpthread -ldl
-BUILD := build
+BUILD ?= build
 
 MODEL_OBJS := $(BUILD)/model.o $(BUILD)/render.o
 SENSE_OBJS := $(BUILD)/keys.o $(BUILD)/audio.o $(BUILD)/react.o

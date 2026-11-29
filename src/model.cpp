@@ -322,6 +322,56 @@ bool Model::load(const std::string& path, std::string* error) {
 
     buildNodes(data, fresh.nodes, fresh.drawOrder);
 
+    // The hand accessory bones (wrist cuffs/ribbons) were exported as children
+    // of the hands, but their clips never animate them, so every wrist roll
+    // swings/stretches the cuff. Move them under the forearms while preserving
+    // their bind-world transform; the sleeve follows the arm, not the wrist.
+    {
+        auto trs = [](const LocalTRS& t) {
+            glm::mat4 m = glm::translate(glm::mat4(1.0f), t.translation);
+            m *= glm::mat4_cast(t.rotation);
+            return glm::scale(m, t.scale);
+        };
+        std::vector<glm::mat4> restGlobals(fresh.nodes.size(), glm::mat4(1.0f));
+        for (const int idx : fresh.drawOrder) {
+            const Node& n = fresh.nodes[static_cast<std::size_t>(idx)];
+            const glm::mat4 local = trs(n.rest);
+            restGlobals[static_cast<std::size_t>(idx)] =
+                n.parent >= 0 ? restGlobals[static_cast<std::size_t>(n.parent)] * local : local;
+        }
+        auto indexOf = [&fresh](const char* name) {
+            for (std::size_t i = 0; i < fresh.nodes.size(); ++i) {
+                if (fresh.nodes[i].name == name) return static_cast<int>(i);
+            }
+            return -1;
+        };
+        const std::pair<const char*, const char*> moves[] = {
+            {"Bone_029", "mixamorig:LeftForeArm"},
+            {"Bone_030", "mixamorig:RightForeArm"},
+        };
+        for (const auto& [boneName, parentName] : moves) {
+            const int bone = indexOf(boneName);
+            const int parent = indexOf(parentName);
+            if (bone < 0 || parent < 0) continue;
+            const glm::mat4 local =
+                glm::inverse(restGlobals[static_cast<std::size_t>(parent)]) *
+                restGlobals[static_cast<std::size_t>(bone)];
+            glm::mat3 basis(local);
+            glm::vec3 scale(glm::length(basis[0]), glm::length(basis[1]),
+                            glm::length(basis[2]));
+            if (scale.x > 1.0e-6f) basis[0] /= scale.x;
+            if (scale.y > 1.0e-6f) basis[1] /= scale.y;
+            if (scale.z > 1.0e-6f) basis[2] /= scale.z;
+            LocalTRS rest;
+            rest.translation = glm::vec3(local[3]);
+            rest.rotation = glm::normalize(glm::quat_cast(basis));
+            rest.scale = scale;
+            Node& node = fresh.nodes[static_cast<std::size_t>(bone)];
+            node.parent = parent;
+            node.rest = rest;
+        }
+    }
+
     // Locate the skinned mesh node and its skin.
     const cgltf_mesh* mesh = nullptr;
     for (std::size_t i = 0; i < data->nodes_count; ++i) {
@@ -514,6 +564,97 @@ bool Model::load(const std::string& path, std::string* error) {
     fresh.primitive.boundsMax = fresh.boundsMax;
     fresh.boundsMin = fresh.primitive.boundsMin;
     fresh.boundsMax = fresh.primitive.boundsMax;
+
+    // Hand skin repair: the wrist accessory bones (Bone_024/025 on the left,
+    // Bone_019/020 on the right) carry most of the hand's skin weights even
+    // though the clips never animate them. That made the hand follow the sleeve
+    // instead of its own wrist bone (the "left hand" dance error). Transfer the
+    // accessory weights on vertices inside the hand to the hand bone; at the
+    // bind pose every joint matrix is identity, so the rest shape is unchanged.
+    {
+        auto trs = [](const LocalTRS& t) {
+            glm::mat4 m = glm::translate(glm::mat4(1.0f), t.translation);
+            m *= glm::mat4_cast(t.rotation);
+            return glm::scale(m, t.scale);
+        };
+        std::vector<glm::mat4> restGlobals(fresh.nodes.size(), glm::mat4(1.0f));
+        for (const int idx : fresh.drawOrder) {
+            const Node& n = fresh.nodes[static_cast<std::size_t>(idx)];
+            const glm::mat4 local = trs(n.rest);
+            restGlobals[static_cast<std::size_t>(idx)] =
+                n.parent >= 0 ? restGlobals[static_cast<std::size_t>(n.parent)] * local : local;
+        }
+        auto nodeOf = [&fresh](const char* name) {
+            for (std::size_t i = 0; i < fresh.nodes.size(); ++i) {
+                if (fresh.nodes[i].name == name) return static_cast<int>(i);
+            }
+            return -1;
+        };
+        auto skinOf = [&fresh, &nodeOf](const char* name) {
+            const int node = nodeOf(name);
+            if (node < 0) return -1;
+            for (std::size_t j = 0; j < fresh.skinJoints.size(); ++j) {
+                if (fresh.skinJoints[j] == node) return static_cast<int>(j);
+            }
+            return -1;
+        };
+        const int lHand = skinOf("mixamorig:LeftHand");
+        const int rHand = skinOf("mixamorig:RightHand");
+        const int lAccA = skinOf("Bone_024");
+        const int lAccB = skinOf("Bone_025");
+        const int rAccA = skinOf("Bone_019");
+        const int rAccB = skinOf("Bone_020");
+        const int lNode = nodeOf("mixamorig:LeftHand");
+        const int rNode = nodeOf("mixamorig:RightHand");
+        const int meshNode = fresh.meshNode;
+        if (lHand >= 0 && rHand >= 0 && lNode >= 0 && rNode >= 0 &&
+            meshNode >= 0 && meshNode < static_cast<int>(fresh.nodes.size())) {
+            const glm::mat4 invMesh =
+                glm::inverse(restGlobals[static_cast<std::size_t>(meshNode)]);
+            const glm::vec3 lPos = glm::vec3(
+                invMesh * restGlobals[static_cast<std::size_t>(lNode)] *
+                glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+            const glm::vec3 rPos = glm::vec3(
+                invMesh * restGlobals[static_cast<std::size_t>(rNode)] *
+                glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+            auto fix = [](SkinVertex& v, const glm::vec3& hand, int handJoint, int a1,
+                          int a2) {
+                if (glm::distance(v.position, hand) > 0.18f) return;
+                bool touched = false;
+                for (int k = 0; k < 4; ++k) {
+                    const int j = static_cast<int>(v.joints[k]);
+                    if (j == a1 || j == a2) {
+                        v.joints[k] = static_cast<unsigned>(handJoint);
+                        touched = true;
+                    }
+                }
+                if (!touched) return;
+                int first = -1;
+                for (int k = 0; k < 4; ++k) {
+                    if (static_cast<int>(v.joints[k]) == handJoint) {
+                        if (first < 0) {
+                            first = k;
+                        } else {
+                            v.weights[first] += v.weights[k];
+                            v.weights[k] = 0.0f;
+                        }
+                    }
+                }
+                const float sum =
+                    v.weights.x + v.weights.y + v.weights.z + v.weights.w;
+                if (sum > 1.0e-6f) {
+                    v.weights /= sum;
+                } else {
+                    v.joints = glm::uvec4(static_cast<unsigned>(handJoint), 0u, 0u, 0u);
+                    v.weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+                }
+            };
+            for (SkinVertex& v : fresh.primitive.vertices) {
+                fix(v, lPos, lHand, lAccA, lAccB);
+                fix(v, rPos, rHand, rAccA, rAccB);
+            }
+        }
+    }
 
     // Textures: base color, normal, metallic-roughness. Fall back to 1x1 values.
     fillSolid(fresh.baseColor, 255, 255, 255, 255);

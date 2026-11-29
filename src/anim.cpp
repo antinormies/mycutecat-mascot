@@ -1023,6 +1023,19 @@ void Animator::update(const AnimInputs& inputs) {
         }
     }
 
+    // Left-wrist guard for the dance/sing clips: the authored wrist keys twist
+    // this hand far from its rest orientation and the hand's sleeve accessory
+    // bones amplify it, stretching the palm. Keep the left hand at its authored
+    // rest transform relative to the forearm while the arm itself dances.
+    const float danceHand = clampf(s.wDance + s.wSing, 0.0f, 1.0f);
+    if (danceHand > 0.001f) {
+        const Node& handRest = s.model->node(s.rig.lHand);
+        LocalTRS& hand = s.blended[static_cast<std::size_t>(s.rig.lHand)];
+        hand.translation = glm::mix(hand.translation, handRest.rest.translation, danceHand);
+        hand.rotation = glm::slerp(hand.rotation, handRest.rest.rotation, danceHand);
+    }
+    s.solver.computeGlobals(s.blended, s.globals);
+
     // ---- outputs ---------------------------------------------------------
     s.model->computeSkinMatrices(s.globals, s.skin);
     s.modelMatrix = glm::translate(glm::mat4(1.0f),

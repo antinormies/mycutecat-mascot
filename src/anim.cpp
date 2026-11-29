@@ -4,17 +4,12 @@
 // Main-thread only. All IK works in world/skeleton space through rotation
 // deltas on the *joint* hierarchy, so it does not depend on the local bone
 // axes of the Mixamo rig (only on the fact that bone scales are 1).
-//
-// Note: src/anim.h declares no data members (fixed contract), so per-instance
-// state lives in a small registry keyed by the Animator address. Only one
-// thread may use a given Animator, which the contract already requires.
 
 #include "anim.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -424,18 +419,6 @@ struct AnimState {
     float debugClipTime = 0.0f;
 };
 
-std::map<const void*, std::unique_ptr<AnimState>>& registry() {
-    // Intentionally leaked so destruction order at exit cannot bite.
-    static auto* map = new std::map<const void*, std::unique_ptr<AnimState>>();
-    return *map;
-}
-
-AnimState* findState(const Animator* animator) {
-    auto& map = registry();
-    const auto it = map.find(animator);
-    return it == map.end() ? nullptr : it->second.get();
-}
-
 // ---------------------------------------------------------------------------
 // Pose building
 // ---------------------------------------------------------------------------
@@ -542,44 +525,47 @@ void blendInto(std::vector<LocalTRS>& acc, const std::vector<LocalTRS>& add, flo
 
 } // namespace
 
+struct Animator::Impl {
+    AnimState state;
+    bool ready = false;
+};
+
 // ---------------------------------------------------------------------------
 // Animator
 // ---------------------------------------------------------------------------
 
-Animator::Animator() = default;
-Animator::~Animator() { registry().erase(this); }
+Animator::Animator() : impl_(std::make_unique<Impl>()) {}
+Animator::~Animator() = default;
 
 bool Animator::init(const Model& model, std::string* error) {
-    auto& map = registry();
-    auto state = std::make_unique<AnimState>();
-    if (!state->solver.init(model) || !state->rig.init(model)) {
+    impl_ = std::make_unique<Impl>();
+    AnimState& s = impl_->state;
+    if (!s.solver.init(model) || !s.rig.init(model)) {
         if (error) {
             *error = "anim: model has no Mixamo skeleton";
         }
         return false;
     }
-    state->model = &model;
-    state->danceClip = model.findClip("All_Night_Dance");
-    state->walkClip = model.findClip("Walking");
-    state->runClip = model.findClip("Running");
-    state->jumpClip = model.findClip("_360_Power_Spin_Jump");
-    if (state->danceClip < 0 || state->walkClip < 0 || state->runClip < 0 ||
-        state->jumpClip < 0) {
+    s.model = &model;
+    s.danceClip = model.findClip("All_Night_Dance");
+    s.walkClip = model.findClip("Walking");
+    s.runClip = model.findClip("Running");
+    s.jumpClip = model.findClip("_360_Power_Spin_Jump");
+    if (s.danceClip < 0 || s.walkClip < 0 || s.runClip < 0 || s.jumpClip < 0) {
         if (error) {
             *error = "anim: missing animation clips";
         }
         return false;
     }
-    state->rig.lHandTip =
-        state->solver.children[static_cast<std::size_t>(state->rig.lHand)].empty()
+    s.rig.lHandTip =
+        s.solver.children[static_cast<std::size_t>(s.rig.lHand)].empty()
             ? -1
-            : state->solver.children[static_cast<std::size_t>(state->rig.lHand)][0];
-    state->rig.rHandTip =
-        state->solver.children[static_cast<std::size_t>(state->rig.rHand)].empty()
+            : s.solver.children[static_cast<std::size_t>(s.rig.lHand)][0];
+    s.rig.rHandTip =
+        s.solver.children[static_cast<std::size_t>(s.rig.rHand)].empty()
             ? -1
-            : state->solver.children[static_cast<std::size_t>(state->rig.rHand)][0];
+            : s.solver.children[static_cast<std::size_t>(s.rig.rHand)][0];
 
-    AnimState& s = *state;
     const std::size_t nodes = static_cast<std::size_t>(model.nodeCount());
     s.blended.resize(nodes);
     s.scratchPose.resize(nodes);
@@ -593,12 +579,12 @@ bool Animator::init(const Model& model, std::string* error) {
     model.computeSkinMatrices(s.globals, s.skin);
     s.headWorldPos = glm::vec3(s.globals[static_cast<std::size_t>(s.rig.headTop)][3]);
 
-    map[this] = std::move(state);
+    impl_->ready = true;
     return true;
 }
 
 void Animator::command(AnimCommand cmd, double nowSeconds) {
-    AnimState* sp = findState(this);
+    AnimState* sp = (impl_->ready ? &impl_->state : nullptr);
     if (!sp) {
         return;
     }
@@ -672,7 +658,7 @@ void Animator::command(AnimCommand cmd, double nowSeconds) {
 }
 
 void Animator::update(const AnimInputs& inputs) {
-    AnimState* sp = findState(this);
+    AnimState* sp = (impl_->ready ? &impl_->state : nullptr);
     if (!sp) {
         return;
     }
@@ -890,25 +876,28 @@ void Animator::update(const AnimInputs& inputs) {
     }
     if (s.wType > 0.0f) {
         SeatedPose p;
-        p.leanDeg = 6.5f;
+        p.leanDeg = 7.5f;
+        p.headDownDeg = 14.0f;
         p.lFoot.z += swing;
         p.rFoot.z -= swing;
         const float tap = std::sin(s.tapPhase);
-        p.lHand = glm::vec3(0.14f, hipY + 0.32f + 0.015f * tap, 0.30f + 0.010f * tap);
-        p.rHand = glm::vec3(-0.14f, hipY + 0.32f - 0.015f * tap, 0.30f - 0.010f * tap);
-        p.lHandAim = glm::vec3(0.10f, -0.65f, 0.75f);
-        p.rHandAim = glm::vec3(-0.10f, -0.65f, 0.75f);
+        // Paws on an imaginary keyboard: belly height, forward and apart, so
+        // the silhouette reads as typing rather than paws covering the mouth.
+        p.lHand = glm::vec3(0.13f, hipY + 0.27f + 0.022f * tap, 0.40f + 0.016f * tap);
+        p.rHand = glm::vec3(-0.13f, hipY + 0.27f - 0.022f * tap, 0.40f - 0.016f * tap);
+        p.lHandAim = glm::vec3(0.08f, -0.80f, 0.60f);
+        p.rHandAim = glm::vec3(-0.08f, -0.80f, 0.60f);
         buildSeated(s, p, s.scratchPose);
         blendInto(s.blended, s.scratchPose, s.wType, total);
     }
     if (s.wSleep > 0.0f) {
         SeatedPose p;
         p.hipDrop = kSitHipDrop + 0.01f;
-        p.leanDeg = 12.0f;
-        p.headDownDeg = 18.0f;
-        p.headTiltDeg = 4.0f;
-        p.lHand = glm::vec3(0.12f, hipY + 0.06f, 0.24f);
-        p.rHand = glm::vec3(-0.12f, hipY + 0.06f, 0.24f);
+        p.leanDeg = 17.0f;
+        p.headDownDeg = 27.0f;
+        p.headTiltDeg = 6.0f;
+        p.lHand = glm::vec3(0.11f, hipY + 0.04f, 0.23f);
+        p.rHand = glm::vec3(-0.11f, hipY + 0.04f, 0.23f);
         p.lFoot.z += swing * 0.5f;
         p.rFoot.z -= swing * 0.5f;
         buildSeated(s, p, s.scratchPose);
@@ -1010,7 +999,7 @@ void Animator::update(const AnimInputs& inputs) {
         const float targetPitch = clampf(-ndc.y * 18.0f, -14.0f, 14.0f) * lookScale;
         s.lookYaw = approachTau(s.lookYaw, targetYaw, 0.22f, 0.22f, dt);
         s.lookPitch = approachTau(s.lookPitch, targetPitch, 0.18f, 0.18f, dt);
-        const float typingPitch = 12.0f * s.wType;
+        const float typingPitch = 15.0f * s.wType;
         const float yaw = s.lookYaw * kDeg;
         const float pitch = (s.lookPitch + typingPitch) * kDeg;
         const float tilt = fidgetTilt * 9.0f * kDeg * (1.0f - s.wSleep);
@@ -1078,7 +1067,7 @@ void Animator::update(const AnimInputs& inputs) {
 }
 
 MascotMode Animator::mode() const {
-    const AnimState* s = findState(this);
+    const AnimState* s = (impl_->ready ? &impl_->state : nullptr);
     if (!s) {
         return MascotMode::Sit;
     }
@@ -1093,27 +1082,27 @@ MascotMode Animator::mode() const {
 
 const std::vector<glm::mat4>& Animator::skinMatrices() const {
     static const std::vector<glm::mat4> empty;
-    const AnimState* s = findState(this);
+    const AnimState* s = (impl_->ready ? &impl_->state : nullptr);
     return s ? s->skin : empty;
 }
 
 glm::mat4 Animator::modelMatrix() const {
-    const AnimState* s = findState(this);
+    const AnimState* s = (impl_->ready ? &impl_->state : nullptr);
     return s ? s->modelMatrix : glm::mat4(1.0f);
 }
 
 glm::vec3 Animator::headWorld() const {
-    const AnimState* s = findState(this);
+    const AnimState* s = (impl_->ready ? &impl_->state : nullptr);
     return s ? s->headWorldPos : glm::vec3(0.0f);
 }
 
 float Animator::modelX() const {
-    const AnimState* s = findState(this);
+    const AnimState* s = (impl_->ready ? &impl_->state : nullptr);
     return s ? static_cast<float>(s->modelX) : 0.0f;
 }
 
 std::string Animator::debugState() const {
-    const AnimState* s = findState(this);
+    const AnimState* s = (impl_->ready ? &impl_->state : nullptr);
     return s ? s->debug : std::string("uninitialised");
 }
 

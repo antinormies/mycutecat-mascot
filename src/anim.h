@@ -61,6 +61,10 @@ public:
 
     float modelX() const;          // current horizontal offset in metres
     std::string debugState() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace cm

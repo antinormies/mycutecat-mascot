@@ -76,6 +76,7 @@ struct Analyzer {
 
     std::deque<float> fluxHist;
     float threshold = 0.0f;
+    float frameDb = -90.0f; // instantaneous level of the frame being analysed
 
     // smoothed values
     float rmsDb = -90.0f;
@@ -178,6 +179,9 @@ struct Analyzer {
             if (d > 0.0f) flux += d;
         }
         flux /= float(kBins - 1);
+        float energy = 0.0f;
+        for (int k = 1; k < kBins; ++k) energy += mag[k];
+        energy /= float(kBins - 1);
         std::copy(mag, mag + kBins, prevMag);
 
         // adaptive threshold: mean + 1.3 * std over the recent history
@@ -191,14 +195,15 @@ struct Analyzer {
         double var = std::max(0.0, sum2 / n - mean * mean);
         double th = mean + 1.3 * std::sqrt(var);
         th = std::max(th, mean * 1.6);
-        th = std::max(th, 3e-5);
+        th = std::max(th, 1e-6);
         threshold = float(th);
 
         fluxHist.push_back(flux);
         while (fluxHist.size() > kFluxHistoryMax) fluxHist.pop_front();
 
         double now = monoSeconds();
-        if (flux > threshold && rmsDb > kSilenceDb && now - lastBeat > kBeatRefractory) {
+        if (flux > threshold && flux > 0.03f * energy && frameDb > kSilenceDb &&
+            now - lastBeat > kBeatRefractory) {
             prevBeat = lastBeat;
             lastBeat = now;
             ++beats;
@@ -250,6 +255,7 @@ struct Analyzer {
         float bassNow = clamp01(float(std::sqrt(lacc / double(n)) / 0.25));
         bass += (bassNow - bass) * (bassNow > bass ? 0.25f : 0.06f);
 
+        frameDb = db;
         level = clamp01((rmsDb + 60.0f) / 50.0f);
 
         // spectrum
@@ -383,7 +389,7 @@ struct AudioMonitor::Impl {
 
     void run() {
         Analyzer an;
-        std::vector<std::uint8_t> frame(size_t(kFrameBytes));
+        std::vector<std::uint8_t> frame(static_cast<size_t>(kFrameBytes));
         size_t fill = 0;
 
         while (!stopFlag.load(std::memory_order_relaxed)) {
@@ -455,6 +461,11 @@ bool AudioMonitor::start(std::string* error) {
     d.stopFlag = false;
     d.child = -1;
     d.pipeFd = -1;
+    {
+        std::lock_guard<std::mutex> lk(d.mu);
+        d.snap = AudioStatus {};
+        d.snap.device = "@DEFAULT_MONITOR@";
+    }
 
     if (!execOnPath("parec")) {
         if (error) *error = "parec not found on PATH (needs PipeWire/PulseAudio tools)";

@@ -1,0 +1,253 @@
+#include "config.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <system_error>
+#include <unistd.h>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace cm {
+namespace {
+
+std::string envOr(const char* name, const std::string& fallback) {
+    const char* value = std::getenv(name);
+    return (value && *value) ? std::string(value) : fallback;
+}
+
+std::string trim(std::string text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
+        text.erase(text.begin());
+    }
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+        text.pop_back();
+    }
+    return text;
+}
+
+bool parseBool(const std::string& value, bool fallback) {
+    std::string v;
+    v.reserve(value.size());
+    for (char c : value) {
+        v.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (v == "1" || v == "true" || v == "yes" || v == "on") {
+        return true;
+    }
+    if (v == "0" || v == "false" || v == "no" || v == "off") {
+        return false;
+    }
+    return fallback;
+}
+
+float parseFloat(const std::string& value, float fallback) {
+    try {
+        return std::stof(value);
+    } catch (...) {
+        return fallback;
+    }
+}
+
+} // namespace
+
+std::string Config::configDir() {
+    return envOr("XDG_CONFIG_HOME", envOr("HOME", "/tmp") + "/.config") + "/catmascot";
+}
+
+std::string Config::configPath() {
+    return configDir() + "/config.ini";
+}
+
+std::string Config::autostartPath() {
+    return envOr("XDG_CONFIG_HOME", envOr("HOME", "/tmp") + "/.config") +
+           "/autostart/catmascot.desktop";
+}
+
+std::string Config::exePath() {
+    std::error_code ec;
+    fs::path p = fs::read_symlink("/proc/self/exe", ec);
+    if (ec || p.empty()) {
+        return {};
+    }
+    return p.string();
+}
+
+std::string Config::exeDir() {
+    const std::string exe = exePath();
+    if (exe.empty()) {
+        return {};
+    }
+    return fs::path(exe).parent_path().string();
+}
+
+bool Config::load(std::string* error) {
+    if (error) {
+        error->clear();
+    }
+    std::ifstream in(configPath());
+    if (!in) {
+        return true; // defaults
+    }
+
+    std::string line;
+    while (std::getline(in, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#' || line[0] == ';' || line[0] == '[') {
+            continue;
+        }
+        const std::size_t eq = line.find('=');
+        if (eq == std::string::npos) {
+            continue;
+        }
+        const std::string key = trim(line.substr(0, eq));
+        const std::string value = trim(line.substr(eq + 1));
+        if (key == "x_frac") {
+            xFrac = parseFloat(value, xFrac);
+        } else if (key == "zoom") {
+            zoom = parseFloat(value, zoom);
+        } else if (key == "typing") {
+            typingEnabled = parseBool(value, typingEnabled);
+        } else if (key == "music") {
+            musicEnabled = parseBool(value, musicEnabled);
+        } else if (key == "always_on_top") {
+            alwaysOnTop = parseBool(value, alwaysOnTop);
+        } else if (key == "clickable") {
+            clickable = parseBool(value, clickable);
+        } else if (key == "model") {
+            modelPath = value;
+        }
+    }
+
+    xFrac = std::clamp(xFrac, 0.08f, 0.92f);
+    zoom = std::clamp(zoom, 0.75f, 1.40f);
+    return true;
+}
+
+bool Config::save(std::string* error) const {
+    if (error) {
+        error->clear();
+    }
+    std::error_code ec;
+    fs::create_directories(configDir(), ec);
+    if (ec) {
+        if (error) {
+            *error = "cannot create " + configDir() + ": " + ec.message();
+        }
+        return false;
+    }
+
+    const std::string path = configPath();
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out) {
+            if (error) {
+                *error = "cannot write " + tmp;
+            }
+            return false;
+        }
+        out << "# CatMascot configuration\n"
+            << "x_frac=" << xFrac << "\n"
+            << "zoom=" << zoom << "\n"
+            << "typing=" << (typingEnabled ? 1 : 0) << "\n"
+            << "music=" << (musicEnabled ? 1 : 0) << "\n"
+            << "always_on_top=" << (alwaysOnTop ? 1 : 0) << "\n"
+            << "clickable=" << (clickable ? 1 : 0) << "\n";
+        if (!modelPath.empty()) {
+            out << "model=" << modelPath << "\n";
+        }
+        if (!out) {
+            if (error) {
+                *error = "write failed for " + tmp;
+            }
+            return false;
+        }
+    }
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        if (error) {
+            *error = "cannot replace " + path + ": " + ec.message();
+        }
+        return false;
+    }
+    return true;
+}
+
+bool Config::autostartEnabled() const {
+    std::error_code ec;
+    return fs::exists(autostartPath(), ec);
+}
+
+bool Config::setAutostart(bool enabled, std::string* error) const {
+    if (error) {
+        error->clear();
+    }
+    std::error_code ec;
+    const std::string path = autostartPath();
+    if (!enabled) {
+        fs::remove(path, ec);
+        return !ec;
+    }
+    fs::create_directories(fs::path(path).parent_path(), ec);
+    if (ec) {
+        if (error) {
+            *error = ec.message();
+        }
+        return false;
+    }
+    std::string exe = exePath();
+    if (exe.empty()) {
+        exe = "catmascot";
+    }
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) {
+        if (error) {
+            *error = "cannot write " + path;
+        }
+        return false;
+    }
+    out << "[Desktop Entry]\n"
+        << "Type=Application\n"
+        << "Name=CatMascot\n"
+        << "Comment=A tiny 3D cat that reacts to your typing and music\n"
+        << "Exec=\"" << exe << "\" --background\n"
+        << "Icon=catmascot\n"
+        << "Terminal=false\n"
+        << "X-KDE-autostart-after=panel\n"
+        << "X-KDE-autostart-phase=2\n";
+    return static_cast<bool>(out);
+}
+
+std::string Config::resolveModelPath() const {
+    std::vector<std::string> candidates;
+    if (!modelPath.empty()) {
+        candidates.push_back(modelPath);
+    }
+    const char* env = std::getenv("CATMASCOT_MODEL");
+    if (env && *env) {
+        candidates.emplace_back(env);
+    }
+    const std::string dir = exeDir();
+    if (!dir.empty()) {
+        candidates.push_back(dir + "/../share/cat.glb");
+        candidates.push_back(dir + "/assets/cat.glb");
+        candidates.push_back(dir + "/../../assets/cat.glb");
+    }
+    candidates.emplace_back("assets/cat.glb");
+    candidates.emplace_back("cat.glb");
+
+    std::error_code ec;
+    for (const std::string& candidate : candidates) {
+        if (fs::is_regular_file(candidate, ec)) {
+            return fs::weakly_canonical(candidate, ec).string();
+        }
+    }
+    return {};
+}
+
+} // namespace cm

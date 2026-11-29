@@ -66,11 +66,6 @@ const WordRule kWords[] = {
     {"fish", ReactionKind::Quip, "tuna?! where?", false},
     {"food", ReactionKind::Quip, "tuna?! where?", false},
     {"hungry", ReactionKind::Quip, "tuna?! where?", false},
-    {"code", ReactionKind::Quip, "ship it?", false},
-    {"build", ReactionKind::Quip, "ship it?", false},
-    {"compile", ReactionKind::Quip, "ship it?", false},
-    {"compile", ReactionKind::Quip, "ship it?", false},
-    {"test", ReactionKind::Quip, "ship it?", false},
     {"deploy", ReactionKind::Quip, "ship it?", false},
     {"tired", ReactionKind::Sleep, "nap time?", false},
     {"sleepy", ReactionKind::Sleep, "nap time?", false},
@@ -291,6 +286,8 @@ void Reactor::feedKey(const KeyEvent& event, double nowSeconds) {
 
 std::optional<Reaction> Reactor::poll(double nowSeconds) {
     Impl& d = *impl_;
+    // A word typed and then left alone is still a word: flush it after a pause.
+    if (!d.word.empty() && nowSeconds - d.lastKey > 1.2) d.flushWord(nowSeconds);
     while (!d.queue.empty()) {
         Reaction r = std::move(d.queue.front());
         d.queue.pop_front();
@@ -330,6 +327,13 @@ void Reactor::feedText(const std::string& utf8, double nowSeconds) {
         feedKey(e, t);
         t += 0.02;
     }
+    // Text is "submitted": the last word counts.
+    KeyEvent enter;
+    enter.pressed = true;
+    enter.key = KEY_ENTER;
+    enter.text = "\n";
+    enter.time = t;
+    feedKey(enter, t);
 }
 
 } // namespace cm

@@ -52,10 +52,17 @@ with the same camera.
 | core-3d | done | src/model.cpp, src/render.cpp, tools/preview.cpp | **done**, commit d5b50ae |
 | senses | done | src/keys.cpp, src/audio.cpp, src/react.cpp, tools/senses_test.cpp | **done**, commit d79011e |
 | config/ipc | lead | src/config.*, src/ipc.* | done (builds clean) |
-| anim | running | src/anim.cpp + tools/anim_preview.cpp | build-anim |
-| overlay | running | src/overlay.cpp + tools/overlay_test.cpp | build-overlay |
-| ui | queued | src/main.cpp (+ overlay wiring, already implemented) | blocked on anim/overlay |
+| anim | running (files present) | src/anim.cpp + tools/anim_preview.cpp | build-anim; visual fixes queued (typing paws too high) |
+| overlay | done | src/overlay.cpp + tools/overlay_test.cpp | **done**, commit 5f12bb6 |
+| ui | **running now** | src/main.cpp only | integration of all modules |
 | install | lead | scripts, icon, desktop entry, autostart, udev, verification | icon done; scripts ready |
+
+## Anim review notes (lead, current build)
+- All 8 modes render, skin finite, update 0.05–0.06 ms. Sit/typing/sleep are waist-up at the screen
+  edge (hips dropped 0.55, grounded look); dance/sing/walk/jump are full-body and fill the frame.
+- Idle motion is real (0.5% pixel change over 1.5 s), not frozen.
+- PENDING TUNING: typing paws sit too high/central (read as covering the mouth); lower + widen the
+  targets after the worker report. Sleep slump could be deeper. Do not block UI integration on this.
 
 ## Core-3d notes (verified by lead)
 - Front view confirmed at yaw 0; cat faces +Z. Preview determinism and alpha verified

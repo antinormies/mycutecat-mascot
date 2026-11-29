@@ -626,7 +626,12 @@ void Animator::command(AnimCommand cmd, double nowSeconds) {
     case AnimCommand::Walk:
     case AnimCommand::Run: {
         const bool run = cmd == AnimCommand::Run;
-        const double half = std::max(0.2, static_cast<double>(s.worldHalfWidth) - 0.35);
+        // Keep the whole silhouette inside the portrait window: the model is
+        // 0.91 m wide, so margin by its real bounds (not a guessed 0.35).
+        const double margin =
+            std::max(0.30, static_cast<double>(s.model->boundsMax().x) + 0.02);
+        const double half =
+            std::max(0.15, static_cast<double>(s.worldHalfWidth) - margin);
         double dir = (s.modelX > 0.02) ? -1.0 : 1.0;
         if (run) {
             s.modelXTarget = dir > 0.0 ? half : -half;

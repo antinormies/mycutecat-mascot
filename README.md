@@ -54,7 +54,7 @@ time. Music reactions work without this step.
 
 - Start: **CatMascot** in the App menu, `catmascot`, or it starts automatically at login.
 - **Drag** the cat horizontally; the position is remembered.
-- **Scroll** over the cat to resize it (0.75–1.4×), remembered.
+- **Scroll** over the cat to resize it (0.75–1.25×), remembered.
 - **Right-click** the cat for pause, typing/music toggles, size, always-on-top, autostart
   and quit.
 - **Left-click** for a little reaction.
@@ -87,7 +87,7 @@ Typing these words also works: `dance`, `sing`, `jump`, `walk`, `sleep`, `wake`.
 
 ```ini
 x_frac=0.5          # horizontal centre (0..1 of the screen)
-zoom=1.0            # 0.75 .. 1.4
+zoom=1.0            # 0.75 .. 1.25
 typing=1
 music=1
 always_on_top=1

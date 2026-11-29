@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -123,8 +124,10 @@ bool Config::load(std::string* error) {
         }
     }
 
+    if (!std::isfinite(xFrac)) xFrac = 0.5f;
+    if (!std::isfinite(zoom)) zoom = 1.0f;
     xFrac = std::clamp(xFrac, 0.08f, 0.92f);
-    zoom = std::clamp(zoom, 0.75f, 1.40f);
+    zoom = std::clamp(zoom, 0.75f, 1.25f);
     return true;
 }
 

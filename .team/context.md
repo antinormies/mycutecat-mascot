@@ -49,11 +49,33 @@ with the same camera.
 ## Work units
 | unit | worker | scope | status |
 |---|---|---|---|
-| core-3d | (dispatch) | src/model.cpp, src/render.cpp, tools/preview.cpp | queued |
-| senses | (dispatch) | src/keys.cpp, src/audio.cpp, src/react.cpp, tools/senses_test.cpp | queued |
-| anim | — | src/anim.cpp/h + preview integration | blocked on core-3d |
-| ui | — | src/main.cpp, overlay.cpp, config.cpp, ipc.cpp | blocked on core-3d/anim |
-| install | lead | scripts, desktop entry, autostart, udev, verification | later |
+| core-3d | done | src/model.cpp, src/render.cpp, tools/preview.cpp | **done**, commit d5b50ae |
+| senses | done | src/keys.cpp, src/audio.cpp, src/react.cpp, tools/senses_test.cpp | **done**, commit d79011e |
+| config/ipc | lead | src/config.*, src/ipc.* | done (builds clean) |
+| anim | running | src/anim.cpp + tools/anim_preview.cpp | build-anim |
+| overlay | running | src/overlay.cpp + tools/overlay_test.cpp | build-overlay |
+| ui | queued | src/main.cpp (+ overlay wiring, already implemented) | blocked on anim/overlay |
+| install | lead | scripts, icon, desktop entry, autostart, udev, verification | icon done; scripts ready |
+
+## Core-3d notes (verified by lead)
+- Front view confirmed at yaw 0; cat faces +Z. Preview determinism and alpha verified
+  (corner alpha 0, center alpha 1); 4 clips render correctly.
+- `Model::sampleClip` is faithful (keeps root motion) — the animator must strip Hips X/Z.
+- Base color is downsampled 2048→1024 at upload and the unused normal/MR maps are skipped:
+  GPU footprint ~5 MB. Preview PSS measured 58.7 MB (RSS 112 MB), well within budget.
+- Icon generated from the rendered head at `packaging/icons/catmascot-{16..512}.png`.
+
+## CLI / IPC contract (for the ui unit)
+Every invocation with a command first tries the running instance; if none is listening it
+launches the UI (then applies the command). No arguments while running → send `poke`.
+Commands: `--background`, `--quit`, `--toggle`, `--pause`, `--resume`, `--say <text>`,
+`--dance`, `--sing`, `--sleep`, `--wake`, `--jump`, `--walk`, `--status`.
+IPC socket: `$XDG_RUNTIME_DIR/catmascot-<uid>.sock`, one command line per connection,
+one-line reply (`ok`, `hidden`, `visible`, `paused`, `status ...`, `bye`). `IpcServer`
+must be started only after confirming no live instance; `ipcSend` returns false when
+absent. Config lives at `$XDG_CONFIG_HOME/catmascot/config.ini` (keys `x_frac`, `zoom`,
+`typing`, `music`, `always_on_top`, `clickable`, `model`); autostart toggling writes
+`$XDG_CONFIG_HOME/autostart/catmascot.desktop` (see `Config::setAutostart`).
 
 ## Verification commands
 ```

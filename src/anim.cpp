@@ -417,6 +417,7 @@ struct AnimState {
     double fidgetDur = 0.0f;
     float fidgetAmp = 0.0f;
     double nextFidget = 8.0;
+    bool firstFidget = true;
 
     float lookYaw = 0.0f;
     float lookPitch = 0.0f;
@@ -708,9 +709,9 @@ void Animator::update(const AnimInputs& inputs) {
         if (s.lastActivity == 0.0) {
             s.lastActivity = now;
         }
-        s.nextFidget = now + 4.0 +
-                       std::uniform_real_distribution<float>(0.0f, 6.0f)(s.rng);
-        s.nextGlance = now + 1.0;
+        s.nextFidget = now + 1.2 +
+                       std::uniform_real_distribution<float>(0.0f, 0.8f)(s.rng);
+        s.nextGlance = now + 0.5;
         s.nextAutoSing = now + 40.0;
     }
     s.worldHalfWidth = std::max(0.4f, inputs.worldHalfWidth);
@@ -882,7 +883,8 @@ void Animator::update(const AnimInputs& inputs) {
     if (now >= s.nextFidget && !asleep && !jumpNow && !locoNow && !danceNow && !singNow) {
         s.fidgetStart = now;
         s.fidgetDur = 1.6;
-        const unsigned pick = s.rng() % 3u;
+        const unsigned pick = s.firstFidget ? 1u : s.rng() % 3u;
+        s.firstFidget = false;
         s.fidgetAmp = pick == 2u ? 1.0f : 0.0f;
         if (pick < 2u) {
             s.gestStart = now;
@@ -954,10 +956,10 @@ void Animator::update(const AnimInputs& inputs) {
             p.sideLeanDeg = 3.0f * amp;
             p.hipRollDeg = 1.0f * amp;
         } else if (s.gestKind == Gesture::Happy) {
-            p.lArmRaiseDeg = 18.0f * amp;
-            p.rArmRaiseDeg = 18.0f * amp;
-            p.lElbowDeg = 10.0f * amp;
-            p.rElbowDeg = 10.0f * amp;
+            p.lArmRaiseDeg = 32.0f * amp;
+            p.rArmRaiseDeg = 32.0f * amp;
+            p.lElbowDeg = 16.0f * amp;
+            p.rElbowDeg = 16.0f * amp;
             p.headDownDeg = -5.0f * amp;
             p.hipRollDeg = 1.6f * amp;
         } else if (s.gestKind == Gesture::Stretch) {

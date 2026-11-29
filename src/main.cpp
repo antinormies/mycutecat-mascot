@@ -30,8 +30,8 @@ namespace {
 // (logical pixels) around the cat's lower body.
 constexpr int kPhysicalWidth = 360;
 constexpr int kPhysicalHeight = 620;
-constexpr int kInputWidthLogical = 110;
-constexpr int kInputHeightLogical = 220;
+constexpr int kInputWidthLogical = 150;
+constexpr int kInputHeightLogical = 300;
 constexpr float kWorldHalfWidth = 0.70f;
 constexpr float kMinZoom = 0.75f;
 constexpr float kMaxZoom = 1.25f;
@@ -334,7 +334,11 @@ void scheduleTypingWarning(App& app, guint delaySeconds);
 gboolean onTypingWarn(gpointer data) {
     App& app = *static_cast<App*>(data);
     app.typingWarnSource = 0;
-    app.overlay.say("typing sense needs one-time setup", nowSeconds(), 5.0f);
+    // Log only: the setup notice used to cover the idle/click bubble. The
+    // right-click menu and README still explain the one-time permission.
+    std::fprintf(stderr,
+                 "catmascot: typing sense needs one-time setup "
+                 "(sudo scripts/enable-typing-sense.sh)\n");
     return G_SOURCE_REMOVE;
 }
 
@@ -639,9 +643,16 @@ gboolean onButtonRelease(GtkWidget*, GdkEventButton* event, gpointer data) {
         persistXFrac(app);
         return TRUE;
     }
-    // A plain click: little happy gesture + a short quip.
+    // A plain click: always answer visibly. Touching a paused mascot resumes
+    // her; clearing the overlay ensures a startup notice does not swallow the
+    // quip.
     static const char* kQuips[] = {"mrrp!", "purr~", "hiya!", "hehe"};
     const double now = nowSeconds();
+    if (app.paused) {
+        app.paused = false;
+        updateMenuState(app);
+    }
+    app.overlay.clear();
     app.animator.command(cm::AnimCommand::Happy, now);
     app.overlay.say(kQuips[static_cast<std::size_t>(app.clickCount) %
                            (sizeof(kQuips) / sizeof(kQuips[0]))],
@@ -1065,8 +1076,8 @@ gboolean onFirstBubble(gpointer data) {
 std::string statusLine(App& app) {
     char buffer[256];
     std::snprintf(buffer, sizeof(buffer),
-                  "status mode=%s typing=%s music=%s zoom=%.2f keys=%llu heard=%d",
-                  modeName(app.animator.mode()), app.config.typingEnabled ? "on" : "off",
+                  "status mode=%s paused=%d typing=%s music=%s zoom=%.2f keys=%llu heard=%d",
+                  modeName(app.animator.mode()), app.paused ? 1 : 0, app.config.typingEnabled ? "on" : "off",
                   app.config.musicEnabled ? "on" : "off",
                   static_cast<double>(app.config.zoom),
                   static_cast<unsigned long long>(app.keyCount),

@@ -790,7 +790,7 @@ void Animator::update(const AnimInputs& inputs) {
     const bool gestNow = canShow && gestActive && !jumpNow && !locoNow && !singNow &&
                          !danceNow && !typingLayer;
 
-    const float grooveTarget = (inputs.music && typingLayer) ? 0.35f : 0.0f;
+    const float grooveTarget = 0.0f; // typing must stay calm, not groove
     s.groove = approachTau(s.groove, grooveTarget, 0.3f, 0.6f, dt);
 
     s.wType = approachTau(s.wType, typingLayer ? 1.0f : 0.0f, 0.20f, 0.50f, dt);
@@ -885,7 +885,8 @@ void Animator::update(const AnimInputs& inputs) {
     }
 
     // ---- idle fidgets ----------------------------------------------------
-    if (now >= s.nextFidget && !asleep && !jumpNow && !locoNow && !danceNow && !singNow) {
+    if (now >= s.nextFidget && !asleep && !jumpNow && !locoNow && !danceNow && !singNow &&
+        !typingHold) {
         s.fidgetStart = now;
         s.fidgetDur = 1.6;
         const unsigned pick = s.firstFidget ? 1u : s.rng() % 3u;
@@ -1008,9 +1009,10 @@ void Animator::update(const AnimInputs& inputs) {
     }
 
     // ---- post pass: bounce, breathing, look-at, accents -------------------
-    const float beatB = s.beatBounce * (s.wDance + 0.7f * s.wSing + 0.5f * s.groove);
-    const float typeBob =
-        0.0025f * std::sin(static_cast<float>(now) * kTwoPi * 1.5f) * s.wType;
+    const float beatB =
+        s.beatBounce * (s.wDance + 0.7f * s.wSing + 0.5f * s.groove) *
+        (1.0f - s.wType);
+    const float typeBob = 0.0f;
     const float idleCalm =
         clampf(1.0f - (s.wDance + s.wSing + s.wLoco + s.wJump), 0.0f, 1.0f);
     const float idleBreathBob = 0.004f * std::sin(s.breathPhase) * idleCalm;

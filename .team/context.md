@@ -29,7 +29,22 @@ on the machine, fully offline, light in memory. User asked explicitly for Rust o
 - `src/keys.h` — KeyListener, KeyEvent.
 - `src/audio.h` — AudioMonitor, AudioStatus.
 - `src/react.h` — Reactor, Reaction, ReactionKind.
+- `src/anim.h` — Animator, AnimInputs, MascotMode, AnimCommand.
+- `src/overlay.h` — Overlay, OverlayGlyph.
 Headers may only be extended by the lead. Report mismatches in the worker report.
+
+## Window sizing (decided, verified)
+The KDE desktop runs at scale 1.75, but XWayland clients get 1× physical pixels. The app
+sets `GDK_SCALE=2` before `gtk_init` unless already set, so it renders crisply at 2×.
+Default window: **360×620 physical (180×310 logical)** at bottom-center of the monitor
+work area (bottom edge free; KDE panel is at the top). The visible cat is ~440 px tall
+(~22% of the 2000 px screen), with the remaining top area transparent headroom for
+speech bubbles. Mouse wheel over the cat scales it 0.75–1.4× (persisted). Input shape:
+~110×210 logical around the cat, everything else click-through.
+Camera framing: eye (0,1.27,4.2), target (0,1.12,0), fov 32°, so the 1.7 m cat sits
+bottom-anchored with bubble space above. Bubbles are rendered at physical resolution
+(deviceScale=2); head anchor comes from the animator's world head position projected
+with the same camera.
 
 ## Work units
 | unit | worker | scope | status |

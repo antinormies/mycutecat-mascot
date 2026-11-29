@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CatMascot
+Comment=A tiny 3D cat that reacts to your typing and music
+Exec=/home/dani/.local/bin/catmascot
+Icon=catmascot
+Terminal=false
+NoDisplay=false
+X-KDE-autostart-after=panel
+X-KDE-autostart-phase=2

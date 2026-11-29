@@ -1,0 +1,32 @@
+[Desktop Entry]
+Type=Application
+Name=CatMascot
+GenericName=Desktop Cat
+Comment=A tiny 3D cat that reacts to your typing and music
+Exec=/home/dani/.local/bin/catmascot
+Icon=catmascot
+Terminal=false
+Categories=Utility;Amusement;
+Keywords=cat;mascot;pet;3d;desktop;
+StartupNotify=false
+Actions=Toggle;Pause;Dance;Sleep;Quit;
+
+[Desktop Action Toggle]
+Name=Show / Hide
+Exec=/home/dani/.local/bin/catmascot --toggle
+
+[Desktop Action Pause]
+Name=Pause animations
+Exec=/home/dani/.local/bin/catmascot --pause
+
+[Desktop Action Dance]
+Name=Dance
+Exec=/home/dani/.local/bin/catmascot --dance
+
+[Desktop Action Sleep]
+Name=Sleep
+Exec=/home/dani/.local/bin/catmascot --sleep
+
+[Desktop Action Quit]
+Name=Quit CatMascot
+Exec=/home/dani/.local/bin/catmascot --quit

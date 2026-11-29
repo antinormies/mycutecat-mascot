@@ -113,7 +113,8 @@ scripts/            install, udev rule, autostart
 
 ## Runtime facts
 - `DISPLAY=:1`, `GDK_BACKEND=x11` reaches the running XWayland. `spectacle` can capture the
-  composited screen (3000x2000) for verification.
+  composited screen (3000x2000) for verification. KDE scale is 1.75 but XWayland clients get
+  physical pixels; the app uses `GDK_SCALE=2` and a 360x620 physical window (cat ~440 px).
 - `/dev/input/event*` is root:input 0660 and NOT readable by the user yet. `scripts/enable-typing-sense.sh`
   installs a udev `uaccess` rule; until then KeyListener must degrade gracefully.
 - `parec --device=@DEFAULT_MONITOR@ --format=s16le --rate=16000 --channels=1` works (PipeWire 1.6).

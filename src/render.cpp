@@ -126,6 +126,19 @@ void main() {
 }
 )GLSL";
 
+bool contextHasExtension(const char* name) {
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; ++i) {
+        const char* extension =
+            reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
+        if (extension && std::strcmp(extension, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 GLuint compileShader(GLenum type, const char* source, std::string* error) {
     GLuint shader = glCreateShader(type);
     glShaderSource(shader, 1, &source, nullptr);
@@ -229,6 +242,10 @@ bool Renderer::init(std::string* error) {
     Impl& s = *impl_;
     s.error.clear();
 
+    // GTK/GDK may leave stale errors in the queue from context creation.
+    while (glGetError() != GL_NO_ERROR) {
+    }
+
     const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
     const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
     const char* vendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
@@ -237,11 +254,16 @@ bool Renderer::init(std::string* error) {
              (renderer ? renderer : "?") + " | " + (vendor ? vendor : "?") +
              " | GLSL " + (glsl ? glsl : "?");
 
-    s.anisotropyAvailable = epoxy_has_gl_extension("GL_EXT_texture_filter_anisotropic") != 0;
+    s.anisotropyAvailable = contextHasExtension("GL_EXT_texture_filter_anisotropic");
     if (s.anisotropyAvailable) {
         GLfloat maxAniso = 1.0f;
         glGetFloatv(GL_TEXTURE_MAX_ANISOTROPY_EXT, &maxAniso);
         s.maxAnisotropy = std::clamp(maxAniso, 1.0f, 8.0f);
+        if (glGetError() != GL_NO_ERROR) {
+            // Some drivers expose the name but reject the query.
+            s.anisotropyAvailable = false;
+            s.maxAnisotropy = 1.0f;
+        }
     }
 
     std::string programError;
@@ -253,6 +275,14 @@ bool Renderer::init(std::string* error) {
         }
         return false;
     }
+    {
+        const GLenum catErr = glGetError();
+        if (catErr != GL_NO_ERROR) {
+            s.error = "GL error during cat program setup: 0x" + std::to_string(catErr);
+            if (error) { *error = s.error; }
+            return false;
+        }
+    }
     s.shadowProgram = linkProgram(kShadowVertexSrc, kShadowFragmentSrc, &programError);
     if (!s.shadowProgram) {
         s.error = programError;
@@ -260,6 +290,16 @@ bool Renderer::init(std::string* error) {
             *error = s.error;
         }
         return false;
+    }
+    {
+        const GLenum shaderErr = glGetError();
+        if (shaderErr != GL_NO_ERROR) {
+            s.error = "GL error during shader setup: 0x" + std::to_string(shaderErr);
+            if (error) {
+                *error = s.error;
+            }
+            return false;
+        }
     }
 
     s.uViewProj = glGetUniformLocation(s.program, "uViewProj");
@@ -378,9 +418,48 @@ GLuint uploadTexture(const TextureData& source, const std::uint8_t fallback[4],
                      bool anisotropyAvailable, float maxAnisotropy,
                      std::string* error) {
     std::uint8_t single[4] = {fallback[0], fallback[1], fallback[2], fallback[3]};
-    const int width = source.valid() ? source.width : 1;
-    const int height = source.valid() ? source.height : 1;
+    int width = source.valid() ? source.width : 1;
+    int height = source.valid() ? source.height : 1;
     const std::uint8_t* pixels = source.valid() ? source.pixels.data() : single;
+
+    // The cat is only ~440 px tall on screen; 1024 px textures are already
+    // oversampled. Downsample 2048 px sources with a box filter to keep the
+    // GPU footprint small on this shared-memory iGPU.
+    std::vector<std::uint8_t> reduced;
+    if (source.valid() && (width > 1024 || height > 1024)) {
+        const int factor = (std::max(width, height) + 1023) / 1024;
+        const int outWidth = std::max(1, width / factor);
+        const int outHeight = std::max(1, height / factor);
+        reduced.assign(static_cast<std::size_t>(outWidth) * outHeight * 4, 0);
+        for (int y = 0; y < outHeight; ++y) {
+            for (int x = 0; x < outWidth; ++x) {
+                int sum[4] = {0, 0, 0, 0};
+                int samples = 0;
+                for (int sy = 0; sy < factor; ++sy) {
+                    const int py = std::min(height - 1, y * factor + sy);
+                    for (int sx = 0; sx < factor; ++sx) {
+                        const int px = std::min(width - 1, x * factor + sx);
+                        const std::uint8_t* p =
+                            source.pixels.data() +
+                            (static_cast<std::size_t>(py) * width + px) * 4;
+                        sum[0] += p[0];
+                        sum[1] += p[1];
+                        sum[2] += p[2];
+                        sum[3] += p[3];
+                        ++samples;
+                    }
+                }
+                std::uint8_t* dst =
+                    reduced.data() + (static_cast<std::size_t>(y) * outWidth + x) * 4;
+                for (int c = 0; c < 4; ++c) {
+                    dst[c] = static_cast<std::uint8_t>(sum[c] / samples);
+                }
+            }
+        }
+        pixels = reduced.data();
+        width = outWidth;
+        height = outHeight;
+    }
 
     GLuint texture = 0;
     glGenTextures(1, &texture);
@@ -492,17 +571,12 @@ bool Renderer::uploadModel(const Model& model, std::string* error) {
 
     std::string textureError;
     const std::uint8_t white[4] = {255, 255, 255, 255};
-    const std::uint8_t flatNormal[4] = {128, 128, 255, 255};
+    // v1 lighting only consumes the baked base color; skipping the unused
+    // normal/metallic maps saves ~58 MB of shared GPU memory on this iGPU.
     s.baseColorTexture = uploadTexture(model.baseColorTexture(), white,
                                        s.anisotropyAvailable, s.maxAnisotropy,
                                        &textureError);
-    s.normalTexture = uploadTexture(model.normalTexture(), flatNormal,
-                                    s.anisotropyAvailable, s.maxAnisotropy,
-                                    &textureError);
-    s.metallicRoughnessTexture =
-        uploadTexture(model.metallicRoughnessTexture(), white, s.anisotropyAvailable,
-                      s.maxAnisotropy, &textureError);
-    if (!s.baseColorTexture || !s.normalTexture || !s.metallicRoughnessTexture) {
+    if (!s.baseColorTexture) {
         s.error = textureError.empty() ? "texture upload failed" : textureError;
         if (error) {
             *error = s.error;

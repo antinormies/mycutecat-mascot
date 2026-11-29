@@ -31,12 +31,16 @@ $(BUILD)/senses_test: $(SENSE_OBJS) $(BUILD)/senses_test.o
 $(BUILD)/anim_preview: $(MODEL_OBJS) $(BUILD)/anim.o $(BUILD)/anim_preview.o
 	$(CXX) $^ -o $@ $(LDLIBS)
 
+$(BUILD)/overlay_test: $(BUILD)/overlay.o $(BUILD)/overlay_test.o
+	$(CXX) $^ -o $@ $(LDLIBS)
+
 $(BUILD)/catmascot: $(UI_OBJS) $(MODEL_OBJS) $(SENSE_OBJS)
 	$(CXX) $^ -o $@ $(LDLIBS)
 
 preview: $(BUILD)/preview
 senses_test: $(BUILD)/senses_test
 anim_preview: $(BUILD)/anim_preview
+overlay_test: $(BUILD)/overlay_test
 catmascot: $(BUILD)/catmascot
 
 check: $(BUILD)/senses_test
@@ -45,4 +49,4 @@ check: $(BUILD)/senses_test
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all preview senses_test anim_preview catmascot check clean
+.PHONY: all preview senses_test anim_preview overlay_test catmascot check clean

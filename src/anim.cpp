@@ -951,7 +951,7 @@ void Animator::update(const AnimInputs& inputs) {
         if (s.gestKind == Gesture::Wave) {
             const float wave = std::sin(static_cast<float>(now) * 12.0f);
             p.lArmRaiseDeg = 44.0f * amp;
-            p.lElbowDeg = (80.0f + 16.0f * wave) * amp;
+            p.lElbowDeg = (150.0f + 16.0f * wave) * amp;
             p.headTiltDeg = 7.0f * amp;
             p.sideLeanDeg = 3.0f * amp;
             p.hipRollDeg = 1.0f * amp;
@@ -1086,6 +1086,22 @@ void Animator::update(const AnimInputs& inputs) {
     // hand skin is bound to LeftHand/RightHand (the old guard made the hand
     // stiff and clipped through the body when it came forward).
     s.solver.computeGlobals(s.blended, s.globals);
+
+    // Small authored wrist follow-through during dance/sing: the clip's hand
+    // keys are subtle and the fingers have no bones, so add a gentle wrist
+    // flick to keep the hands from reading as rigid.
+    {
+        const float danceHands = s.wDance + s.wSing;
+        if (danceHands > 0.01f) {
+            const float flick = 4.0f * std::sin(static_cast<float>(now) * 4.0f) * danceHands;
+            s.solver.applyWorldDelta(
+                s.blended, s.globals, s.rig.lHand,
+                glm::angleAxis(flick * kDeg, glm::vec3(0.0f, 0.0f, 1.0f)));
+            s.solver.applyWorldDelta(
+                s.blended, s.globals, s.rig.rHand,
+                glm::angleAxis(-flick * kDeg, glm::vec3(0.0f, 0.0f, 1.0f)));
+        }
+    }
 
     // ---- idle life layer --------------------------------------------------
     const float idleArm =

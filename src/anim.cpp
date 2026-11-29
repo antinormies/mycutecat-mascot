@@ -411,6 +411,7 @@ struct AnimState {
     float dancePhase = 0.0f;
     float beatBounce = 0.0f;
     float armAccent = 0.0f;
+    float typeEnergy = 0.0f;
     bool beatHigh = false;
     int beatIndex = 0;
     double fidgetStart = -1.0e6;
@@ -824,6 +825,10 @@ void Animator::update(const AnimInputs& inputs) {
         s.tapPhase += kTwoPi * hz * dt;
         if (s.tapPhase > kTwoPi) s.tapPhase = std::fmod(s.tapPhase, kTwoPi);
     }
+    {
+        const float speedNorm = clampf(inputs.typingSpeed / 10.0f, 0.0f, 1.0f);
+        s.typeEnergy = approachTau(s.typeEnergy, s.wType * speedNorm, 0.20f, 0.40f, dt);
+    }
     s.dancePhase += kTwoPi * (inputs.bpm > 1.0f ? inputs.bpm / 60.0f : 2.0f) * dt;
     if (s.dancePhase > kTwoPi) s.dancePhase = std::fmod(s.dancePhase, kTwoPi);
 
@@ -1004,7 +1009,8 @@ void Animator::update(const AnimInputs& inputs) {
 
     // ---- post pass: bounce, breathing, look-at, accents -------------------
     const float beatB = s.beatBounce * (s.wDance + 0.7f * s.wSing + 0.5f * s.groove);
-    const float typeBob = 0.007f * std::sin(2.0f * s.tapPhase) * s.wType;
+    const float typeBob =
+        0.0025f * std::sin(static_cast<float>(now) * kTwoPi * 1.5f) * s.wType;
     const float idleCalm =
         clampf(1.0f - (s.wDance + s.wSing + s.wLoco + s.wJump), 0.0f, 1.0f);
     const float idleBreathBob = 0.004f * std::sin(s.breathPhase) * idleCalm;

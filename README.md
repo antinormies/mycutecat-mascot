@@ -1,7 +1,7 @@
 # CatMascot
 
 A tiny, fully local 3D cat mascot that lives at the bottom edge of the KDE desktop.
-She sits and idles, reacts while you type, dances and sings along to whatever is playing
+She idles at the bottom edge, reacts while you type, dances and sings along to whatever is playing
 on your speakers, sleeps when things are quiet, and takes requests ("dance", "jump",
 "walk", "sleep"…).
 
@@ -15,10 +15,10 @@ included), smooth 60 fps on an Intel UHD 620.
 
 - **Transparent, always-on-top overlay** anchored to the bottom of the screen; everything
   around the cat is click-through, so it never blocks your work.
-- **Idle life**: sitting on the screen edge, dangling legs, breathing, head tracking the
-  mouse, occasional paw waves.
-- **Typing reactions**: a paw-typing pose while you type, plus short local quips driven by
-  what you type (greetings, bugs, thanks, questions, "dance", "jump", "sleep"…). No LLM,
+- **Idle life**: perched on the bottom edge, breathing, weight-shifting, head tracking the
+  mouse, occasional head-tilt fidgets. Limbs stay in the model's authored A-pose.
+- **Typing reactions**: she leans in, looks down at the keys and bobs with your typing
+  rhythm, plus short local quips driven by what you type (greetings, bugs, thanks, questions, "dance", "jump", "sleep"…). No LLM,
   no keystrokes leave the machine.
 - **Music reactions**: detects program audio on the default output (sink monitor), dances
   to the beat, throws floating notes, occasionally sings.
@@ -105,9 +105,11 @@ Changes made in the menu are written back immediately.
 - **3D**: the rigged `cat.glb` is parsed with `cgltf`; vertices are GPU-skinned with 32
   joint matrices; the baked base-color texture is box-filtered to 1024 px. Four clips
   (Walking, Running, Power Spin Jump, All Night Dance) are sampled and blended.
-- **Animation**: a procedural layer adds sitting, dangling legs, breathing, head look-at,
-  paw typing and sleep, using 2-/3-bone CCD IK so it adapts to the rig. Hips root motion
-  is stripped; the app owns placement and jump height.
+- **Animation**: walk/run/jump/dance/sing play the model's original baked clips. A small
+  procedural upper-body layer adds breathing, hip weight-shift, head look-at and sleep.
+  Limbs are left in the authored rest/A-pose: the skirt/apron is skinned to the legs, so
+  synthetic sits tear the cloth, and IK wrists flip the accessory-heavy hands. Hips root
+  motion is stripped; the app owns placement and jump height.
 - **Senses**: `/dev/input` keyboards via `libevdev` + `xkbcommon`; output audio via
   `parec` on `@DEFAULT_MONITOR@`, with RMS/bass/beat/BPM analysis (512-point FFT,
   adaptive onset threshold).

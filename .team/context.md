@@ -9,8 +9,10 @@ on the machine, fully offline, light in memory. User asked explicitly for Rust o
 ## Current state (final)
 - All units complete. Installed at `~/.local/opt/catmascot`, launcher/icon/autostart installed,
   app runs transparently at the bottom edge (360x620 physical, 3/4 camera, 0.75 default zoom).
-- Final seated pose: knees drawn up together, feet at the edge, skirt falls naturally, forearms
-  rolled palms-down. Clock timers (sleep/fidget/auto-sing) are seeded on the first frame.
+- Final idle pose: the model's authored A-pose limbs with procedural hips/spine/head sway.
+  No limb IK (the skirt apron is skinned to the legs and tears under a synthetic sit; IK wrists
+  flipped the accessory-heavy hands). Walk/run/jump/dance/sing use the original clips. Clock
+  timers (sleep/fidget/auto-sing) are seeded on the first frame. Mode label is `idle`.
 - Audit fixes applied: safe GL teardown on a lost single-instance race; atomic flock single-instance
   lock; 25 ms IPC reads; deferred config writes; forced GDK_BACKEND=x11; build-tree model path;
   `--run` exposed. Idle ~5.5% of one core at 30 fps, PSS ~73 MB.

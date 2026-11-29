@@ -81,19 +81,20 @@ It supports `--alpha`, `--yaw <deg>`, `--model <path>`, `--loop`, and keys 1–4
 - Clip playback with crossfade (0.25–0.5 s) between poses; per-node slerp/lerp.
 - Procedural layer after clip sampling: breathing (spine), head look-at (clamped),
   idle sway, leg dangle, paw typing, skittish ear-less head tilts, sitting pose, sleep slump.
-- Sitting on the bottom edge: hips lowered by 0.55 m (the value that visually grounds the
-  skirt on the edge), thighs forward, shins hanging, feet gently swinging. 2-bone CCD IK legs
-  + hip offset so it works regardless of bone local axes. Seated head is ~1.14 m.
-- Typing: both paws raised in front of the chest, alternating taps at 7–12 Hz, head glances
-  down/at the cursor, body bob on keystrokes. Two 3-bone CCD chains (arm/forearm/hand) with
-  elbow pole hints. Do not stretch the mesh.
+- **No synthesized sit.** The skirt/apron is skinned to the legs; bending the legs into a sit
+  tears the cloth, and the Mixamo hand chain has accessory children, so IK wrists flip the
+  palms. The idle/typing/sleep states therefore keep the authored rest/A-pose limbs and only
+  animate hips/spine/neck/head (breathing, hip weight-shift, head look, typing bob).
+- Typing: no arm IK. Lean the spine in, pitch the head down toward the keys, and bob the
+  torso/hips with the keystroke rhythm; the model's hands stay relaxed at her sides. Bubbles
+  carry the reaction.
 - Music: stand and play `All_Night_Dance` (strip root drift), speed 0.9–1.15 modulated by
   level, every 4th beat add a subtle hip/arm accent, occasional spin/jump on big drops.
   Back to sit after ~4 s of silence.
 - Sleep after 3 min without typing/audio; slow breathing and head droop; wake instantly.
-- Walk/Run clip in place while the model translates; faces ±90° (direction of travel), not
-  180°, because a 180° yaw walks backwards. Jump plays the flip clip in place with a
-  procedural 0.30 m hop; the app widens the camera during Jump so the horizontal flip fits.
+- Walk/Run/dance/sing play the original clips; walk/run face ±90° (direction of travel).
+  Jump plays the flip clip in place with a procedural 0.30 m hop; the app widens the camera
+  during Jump so the horizontal flip fits.
 
 ## Planned layout
 ```

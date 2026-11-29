@@ -148,7 +148,7 @@ bool startsWith(const std::string& text, const char* prefix) {
 
 const char* modeName(cm::MascotMode mode) {
     switch (mode) {
-    case cm::MascotMode::Sit: return "sit";
+    case cm::MascotMode::Sit: return "idle";
     case cm::MascotMode::Typing: return "typing";
     case cm::MascotMode::Dance: return "dance";
     case cm::MascotMode::Sing: return "sing";
@@ -804,7 +804,7 @@ cm::CameraSettings makeCamera(float zoom, float wide = 1.0f) {
     const float baseDistance = glm::length(baseEye - target);
     const float fov = 32.0f;
     const float baseHalf = baseDistance * std::tan(glm::radians(fov * 0.5f));
-    const float baseBottom = target.y - baseHalf;
+    const float baseBottom = 0.0f; // feet grounded on the screen edge
 
     const float effective = std::clamp(zoom, kMinZoom, kMaxZoom) * std::max(0.5f, wide);
     const float distance = baseDistance / effective;

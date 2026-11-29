@@ -25,7 +25,7 @@ constexpr float kPi = 3.14159265358979323846f;
 constexpr float kDeg = kPi / 180.0f;
 constexpr float kTwoPi = 2.0f * kPi;
 
-constexpr float kSitHipDrop = 0.55f;      // hips lowered when seated (m)
+constexpr float kSitHipDrop = 0.0f;       // keep the authored standing height
 constexpr float kSleepAfter = 180.0f;     // idle seconds before sleeping
 constexpr float kJumpDuration = 3.03f;    // one-shot jump clip length
 constexpr float kDanceDuration = 20.0f;   // explicit dance command
@@ -333,6 +333,7 @@ struct SeatedPose {
     float leanDeg = 4.5f;
     float twistDeg = 0.0f;
     float sideLeanDeg = 0.0f;
+    float hipRollDeg = 0.0f;
     float headDownDeg = 0.0f;
     float headTiltDeg = 0.0f;
     // Dangling legs hang straight down past the screen edge: the skirt falls
@@ -430,11 +431,6 @@ struct AnimState {
 // Pose building
 // ---------------------------------------------------------------------------
 
-// Height of the hips node in skeleton space for the current seated pose.
-float seatedHipY(const AnimState& s) {
-    return s.model->node(s.rig.hips).rest.translation.y - kSitHipDrop;
-}
-
 void stripHipsRootMotion(AnimState& s, std::vector<LocalTRS>& pose) {
     const int hips = s.rig.hips;
     if (hips < 0) {
@@ -463,6 +459,11 @@ void buildSeated(AnimState& s, const SeatedPose& spec, std::vector<LocalTRS>& ou
 
     s.solver.computeGlobals(out, s.scratchGlobals);
 
+    if (std::abs(spec.hipRollDeg) > 0.001f) {
+        s.solver.applyWorldDelta(
+            out, s.scratchGlobals, rig.hips,
+            glm::angleAxis(spec.hipRollDeg * kDeg, glm::vec3(0.0f, 0.0f, 1.0f)));
+    }
     if (std::abs(spec.leanDeg) > 0.001f) {
         const glm::quat lean = glm::angleAxis(spec.leanDeg * kDeg, glm::vec3(1.0f, 0.0f, 0.0f));
         s.solver.applyWorldDelta(out, s.scratchGlobals, rig.spine, lean);
@@ -490,44 +491,16 @@ void buildSeated(AnimState& s, const SeatedPose& spec, std::vector<LocalTRS>& ou
         s.solver.applyWorldDelta(out, s.scratchGlobals, rig.head, headDelta);
     }
 
-    const int legChains[2][3] = {{rig.lUpLeg, rig.lLeg, rig.lFoot},
-                                 {rig.rUpLeg, rig.rLeg, rig.rFoot}};
-    const glm::vec3 footTargets[2] = {spec.lFoot, spec.rFoot};
-    // Knees bend forward (not outward): outward poles read as a wide squat,
-    // inward poles crossed the shins. A forward pole with feet hanging just
-    // below the screen edge keeps the skirt down and looks seated.
-    const glm::vec3 legPoles[2] = {glm::vec3(-0.04f, 0.55f, 1.0f),
-                                   glm::vec3(0.04f, 0.55f, 1.0f)};
+    // Keep the model's authored A-pose limbs. The skirt/apron is skinned to
+    // the legs (a synthesized sit tears it), and the Mixamo hand chain has
+    // accessory children (IK wrists flip the palms). Only the upper arms are
+    // tucked slightly inward from the A-pose; everything else follows the rig.
+    const int arms[2] = {rig.lArm, rig.rArm};
     for (int side = 0; side < 2; ++side) {
-        s.solver.solveChain(out, s.scratchGlobals, legChains[side], 3, footTargets[side],
-                            legPoles[side], 8);
-        s.solver.aim(out, s.scratchGlobals, side == 0 ? rig.lFoot : rig.rFoot,
-                     side == 0 ? rig.lToe : rig.rToe, glm::vec3(0.04f, -0.62f, 0.78f));
-    }
-
-    const int armChains[2][3] = {{rig.lArm, rig.lForeArm, rig.lHand},
-                                 {rig.rArm, rig.rForeArm, rig.rHand}};
-    const glm::vec3 handTargets[2] = {spec.lHand, spec.rHand};
-    // Elbows tuck down at the sides; an outward pole flared them like wings.
-    const glm::vec3 handPoles[2] = {glm::vec3(0.28f, -1.0f, -0.15f),
-                                    glm::vec3(-0.28f, -1.0f, -0.15f)};
-    for (int side = 0; side < 2; ++side) {
-        s.solver.solveChain(out, s.scratchGlobals, armChains[side], 3, handTargets[side],
-                            handPoles[side], 10);
-        // The CCD leaves the forearm roll arbitrary, which left the palms
-        // facing up. Twist the forearm about its own axis (the wrist lies on
-        // it, so the target is preserved) to turn the palm down.
-        const int fore = side == 0 ? rig.lForeArm : rig.rForeArm;
-        const int hand = side == 0 ? rig.lHand : rig.rHand;
-        const glm::vec3 axis = glm::vec3(s.scratchGlobals[static_cast<std::size_t>(hand)][3]) -
-                               glm::vec3(s.scratchGlobals[static_cast<std::size_t>(fore)][3]);
-        if (glm::length(axis) > 1.0e-4f) {
-            // Mirrored arms need mirrored twist directions.
-            const float twist = side == 0 ? 90.0f : -90.0f;
-            s.solver.applyWorldDelta(
-                out, s.scratchGlobals, fore,
-                glm::angleAxis(glm::radians(twist), glm::normalize(axis)));
-        }
+        const float inward = side == 0 ? -14.0f : 14.0f;
+        s.solver.applyWorldDelta(
+            out, s.scratchGlobals, arms[side],
+            glm::angleAxis(inward * kDeg, glm::vec3(0.0f, 0.0f, 1.0f)));
     }
 }
 
@@ -899,85 +872,57 @@ void Animator::update(const AnimInputs& inputs) {
     s.model->restPose(s.blended);
     float total = 0.0f;
 
-    const float swing = std::sin(s.swingPhase) * 0.02f;
-    const float hipY = seatedHipY(s);
     if (s.wSit > 0.0f) {
         SeatedPose p;
-        p.lHand = glm::vec3(0.15f, hipY + 0.10f, 0.22f);
-        p.rHand = glm::vec3(-0.15f, hipY + 0.10f, 0.22f);
-        p.lFoot.z += swing;
-        p.rFoot.z -= swing;
-        p.lFoot.x += 0.004f * std::sin(s.breathPhase);
-        p.rFoot.x -= 0.004f * std::sin(s.breathPhase);
+        const float shift = std::sin(s.swingPhase);
         p.headTiltDeg = 1.2f * std::sin(s.breathPhase * 0.5f);
+        p.hipRollDeg = 1.4f * shift;
+        p.sideLeanDeg = -0.8f * shift;
+        p.twistDeg = 0.7f * std::sin(s.swingPhase * 0.71f);
         buildSeated(s, p, s.scratchPose);
         blendInto(s.blended, s.scratchPose, s.wSit, total);
     }
     if (s.wType > 0.0f) {
         SeatedPose p;
-        p.leanDeg = 7.5f;
-        p.headDownDeg = 14.0f;
-        p.lFoot.z += swing;
-        p.rFoot.z -= swing;
         const float tap = std::sin(s.tapPhase);
-        // Paws on an imaginary keyboard: belly height, forward and apart, so
-        // the silhouette reads as typing rather than paws covering the mouth.
-        p.lHand = glm::vec3(0.11f, hipY + 0.27f + 0.022f * tap, 0.40f + 0.016f * tap);
-        p.rHand = glm::vec3(-0.11f, hipY + 0.27f - 0.022f * tap, 0.40f - 0.016f * tap);
-        p.lHandAim = glm::vec3(0.05f, -0.75f, 0.66f);
-        p.rHandAim = glm::vec3(-0.05f, -0.75f, 0.66f);
+        // Listening/typing body language: lean in, head toward the keys,
+        // torso bobbing with the keystroke rhythm. No broken wrist IK.
+        p.leanDeg = 8.0f + 0.6f * tap;
+        p.headDownDeg = 15.0f + 1.2f * tap;
+        p.headTiltDeg = 1.2f * std::sin(s.swingPhase * 0.7f);
+        p.hipRollDeg = 0.5f * std::sin(s.swingPhase);
+        p.twistDeg = 0.7f * std::sin(s.swingPhase * 0.71f);
         buildSeated(s, p, s.scratchPose);
         blendInto(s.blended, s.scratchPose, s.wType, total);
     }
     if (s.wSleep > 0.0f) {
         SeatedPose p;
-        p.hipDrop = kSitHipDrop + 0.01f;
-        p.leanDeg = 17.0f;
+        p.hipDrop = 0.01f;
+        p.leanDeg = 16.0f;
         p.headDownDeg = 27.0f;
         p.headTiltDeg = 6.0f;
-        p.lHand = glm::vec3(0.10f, hipY + 0.05f, 0.24f);
-        p.rHand = glm::vec3(-0.10f, hipY + 0.05f, 0.24f);
-        p.lHandAim = glm::vec3(0.08f, -0.55f, 0.83f);
-        p.rHandAim = glm::vec3(-0.08f, -0.55f, 0.83f);
-        p.lFoot.z += swing * 0.5f;
-        p.rFoot.z -= swing * 0.5f;
+        p.hipRollDeg = 0.7f * std::sin(s.swingPhase);
         buildSeated(s, p, s.scratchPose);
         blendInto(s.blended, s.scratchPose, s.wSleep, total);
     }
     if (s.wGest > 0.0f) {
-        SeatedPose base;
-        base.lHand = glm::vec3(0.15f, hipY + 0.08f, 0.20f);
-        base.rHand = glm::vec3(-0.15f, hipY + 0.08f, 0.20f);
-        base.lFoot.z += swing;
-        base.rFoot.z -= swing;
+        SeatedPose p;
         const float u = clampf(static_cast<float>((now - s.gestStart) / std::max(0.1, s.gestDur)),
                                0.0f, 1.0f);
         const float amp = s.gestScale * smooth01(u / 0.22f) * smooth01((1.0f - u) / 0.28f);
-        const glm::vec3 lapL = base.lHand;
-        const glm::vec3 lapR = base.rHand;
         if (s.gestKind == Gesture::Wave) {
-            const float w = std::sin(static_cast<float>(now) * 12.0f);
-            const glm::vec3 up(0.30f + 0.030f * w, hipY + 0.47f + 0.020f * w, 0.22f);
-            base.lHand = glm::mix(lapL, up, amp);
-            base.lHandAim = glm::mix(base.lHandAim, glm::vec3(0.25f, 0.75f, 0.60f), amp);
-            base.headTiltDeg = 5.0f * amp;
+            p.headTiltDeg = 9.0f * amp;
+            p.sideLeanDeg = 3.0f * amp;
+            p.hipRollDeg = 1.0f * amp;
         } else if (s.gestKind == Gesture::Happy) {
-            const float bounce = 0.045f * std::abs(std::sin(static_cast<float>(now) * 9.0f));
-            base.lHand = glm::mix(lapL, glm::vec3(0.29f, hipY + 0.44f + bounce, 0.18f), amp);
-            base.rHand = glm::mix(lapR, glm::vec3(-0.29f, hipY + 0.44f + bounce, 0.18f), amp);
-            base.lHandAim = glm::mix(base.lHandAim, glm::vec3(0.35f, 0.55f, 0.75f), amp);
-            base.rHandAim = glm::mix(base.rHandAim, glm::vec3(-0.35f, 0.55f, 0.75f), amp);
-            base.headDownDeg = -4.0f * amp;
+            p.headDownDeg = -5.0f * amp;
+            p.hipRollDeg = 1.6f * amp;
         } else {
-            base.leanDeg = 4.5f - 13.0f * amp;
-            base.headDownDeg = -7.0f * amp;
-            base.headTiltDeg = 10.0f * amp;
-            base.lHand = glm::mix(lapL, glm::vec3(0.33f, hipY + 0.24f, 0.16f), amp);
-            base.rHand = glm::mix(lapR, glm::vec3(-0.33f, hipY + 0.24f, 0.16f), amp);
-            base.lHandAim = glm::mix(base.lHandAim, glm::vec3(0.1f, -0.1f, 1.0f), amp);
-            base.rHandAim = glm::mix(base.rHandAim, glm::vec3(-0.1f, -0.1f, 1.0f), amp);
+            p.leanDeg = 4.5f - 10.0f * amp;
+            p.headDownDeg = -7.0f * amp;
+            p.headTiltDeg = 8.0f * amp;
         }
-        buildSeated(s, base, s.scratchPose);
+        buildSeated(s, p, s.scratchPose);
         blendInto(s.blended, s.scratchPose, s.wGest, total);
     }
     if (s.wJump > 0.0f) {
@@ -996,14 +941,6 @@ void Animator::update(const AnimInputs& inputs) {
     }
     if (s.wSing > 0.0f) {
         sampleStandingClip(s, s.danceClip, s.singTime, s.scratchPose);
-        s.solver.computeGlobals(s.scratchPose, s.scratchGlobals);
-        const int chain[3] = {s.rig.rArm, s.rig.rForeArm, s.rig.rHand};
-        const float wave = std::sin(static_cast<float>(now) * 3.2f) * 0.03f;
-        const glm::vec3 target(-0.26f + wave, 1.40f + 0.02f * wave, 0.24f);
-        s.solver.solveChain(s.scratchPose, s.scratchGlobals, chain, 3, target,
-                            glm::vec3(-1.0f, -0.2f, -0.2f), 10);
-        s.solver.aim(s.scratchPose, s.scratchGlobals, s.rig.rHand, s.rig.rHandTip,
-                     glm::vec3(0.0f, 0.45f, 0.89f));
         blendInto(s.blended, s.scratchPose, s.wSing, total);
     }
     if (total <= 1.0e-4f) {
@@ -1014,7 +951,7 @@ void Animator::update(const AnimInputs& inputs) {
 
     // ---- post pass: bounce, breathing, look-at, accents -------------------
     const float beatB = s.beatBounce * (s.wDance + 0.7f * s.wSing + 0.5f * s.groove);
-    const float typeBob = 0.004f * std::sin(2.0f * s.tapPhase) * s.wType;
+    const float typeBob = 0.007f * std::sin(2.0f * s.tapPhase) * s.wType;
     s.blended[static_cast<std::size_t>(s.rig.hips)].translation.y +=
         0.014f * beatB + typeBob;
     for (LocalTRS& n : s.blended) {

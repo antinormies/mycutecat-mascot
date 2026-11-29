@@ -43,7 +43,7 @@ public:
     // Returns at most one queued reaction. Non-command quips are throttled here.
     std::optional<Reaction> poll(double nowSeconds);
 
-    bool typingActive(double nowSeconds) const; // key within last 1.6 s
+    bool typingActive(double nowSeconds) const; // key within last 3.0 s
     float typingSpeed() const;                  // keys/second over last 2 s
     float burstLevel() const;                   // 0..1 fast-typing indicator
 

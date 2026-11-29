@@ -801,6 +801,18 @@ void Animator::update(const AnimInputs& inputs) {
     s.wJump = approachTau(s.wJump, jumpNow ? 1.0f : 0.0f, 0.15f, 0.35f, dt);
     s.wGest = approachTau(s.wGest, gestNow ? 1.0f : 0.0f, 0.15f, 0.30f, dt);
 
+    // While the user is typing, typing owns the body. Do not let the music
+    // branch re-assert itself between keystrokes (that alternation is what
+    // reads as shaking); hold the typing pose for the 3 s typing window.
+    if (typingHold) {
+        s.wType = 1.0f;
+        s.wDance = 0.0f;
+        s.wSing = 0.0f;
+        s.groove = 0.0f;
+        s.beatBounce = 0.0f;
+        s.armAccent = 0.0f;
+    }
+
     const float maxOther = std::max({s.wType, s.wDance, s.wSing, s.wSleep, s.wLoco, s.wJump,
                                      s.wGest});
     s.wSit = 1.0f - clampf(maxOther, 0.0f, 1.0f);

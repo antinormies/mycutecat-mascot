@@ -300,7 +300,7 @@ std::optional<Reaction> Reactor::poll(double nowSeconds) {
 }
 
 bool Reactor::typingActive(double nowSeconds) const {
-    return nowSeconds - impl_->lastKey < 1.6;
+    return nowSeconds - impl_->lastKey < 3.0;
 }
 
 float Reactor::typingSpeed() const { return impl_->speed; }

@@ -913,7 +913,8 @@ void Animator::update(const AnimInputs& inputs) {
         }
         s.nextFidget = now + 4.0 + std::uniform_real_distribution<float>(0.0f, 6.0f)(s.rng);
     }
-    if (!asleep && !jumpNow && !locoNow && !danceNow && !singNow && now >= s.nextGlance) {
+    if (!asleep && !jumpNow && !locoNow && !danceNow && !singNow && s.wType < 0.2f &&
+        now >= s.nextGlance) {
         s.glanceYaw = std::uniform_real_distribution<float>(-26.0f, 26.0f)(s.rng);
         s.glancePitch = std::uniform_real_distribution<float>(-7.0f, 9.0f)(s.rng);
         s.nextGlance = now + 1.2 + std::uniform_real_distribution<float>(0.0f, 1.8f)(s.rng);
@@ -1125,7 +1126,8 @@ void Animator::update(const AnimInputs& inputs) {
 
     // ---- idle life layer --------------------------------------------------
     const float idleArm =
-        clampf(s.wSit + 0.55f * s.wType + 0.25f * s.wSleep, 0.0f, 1.0f) * idleCalm;
+        clampf(s.wSit + 0.55f * s.wType + 0.25f * s.wSleep, 0.0f, 1.0f) * idleCalm *
+        (1.0f - s.wType);
     if (idleArm > 0.01f) {
         const float breathe = std::sin(s.breathPhase * 0.8f);
         const float sway = std::sin(s.swingPhase * 0.55f);

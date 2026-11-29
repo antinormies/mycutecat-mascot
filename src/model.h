@@ -97,6 +97,8 @@ public:
     const TextureData& baseColorTexture() const;
     const TextureData& normalTexture() const;
     const TextureData& metallicRoughnessTexture() const;
+    // Frees CPU-side texture pixels after the renderer uploaded GPU copies.
+    void releaseTextureData();
 
     glm::vec3 boundsMin() const;
     glm::vec3 boundsMax() const;

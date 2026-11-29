@@ -15,8 +15,9 @@ included), smooth 60 fps on an Intel UHD 620.
 
 - **Transparent, always-on-top overlay** anchored to the bottom of the screen; everything
   around the cat is click-through, so it never blocks your work.
-- **Idle life**: perched on the bottom edge, breathing, weight-shifting, head tracking the
-  mouse, occasional head-tilt fidgets. Limbs stay in the model's authored A-pose.
+- **Idle life**: perched on the bottom edge — breathing body bob, hip weight shifts, head
+  glances and mouse tracking, arm sway, hand/foot fidgets, and periodic paw waves and
+  full-body stretches. Limbs keep the model's authored A-pose; gestures use small FK rotations.
 - **Typing reactions**: she leans in, looks down at the keys and bobs with your typing
   rhythm, plus short local quips driven by what you type (greetings, bugs, thanks, questions, "dance", "jump", "sleep"…). No LLM,
   no keystrokes leave the machine.
@@ -106,8 +107,9 @@ Changes made in the menu are written back immediately.
   joint matrices; the baked base-color texture is box-filtered to 1024 px. Four clips
   (Walking, Running, Power Spin Jump, All Night Dance) are sampled and blended.
 - **Animation**: walk/run/jump/dance/sing play the model's original baked clips. A small
-  procedural upper-body layer adds breathing, hip weight-shift, head look-at and sleep.
-  Limbs are left in the authored rest/A-pose: the skirt/apron is skinned to the legs, so
+  procedural upper-body layer adds breathing, hip weight-shift, head glances/look-at, arm
+  sway, paw waves, stretches, foot taps and sleep. Limbs stay in the authored rest/A-pose:
+  the skirt/apron is skinned to the legs, so
   synthetic sits tear the cloth, and IK wrists flip the accessory-heavy hands. Hips root
   motion is stripped; the app owns placement and jump height.
 - **Senses**: `/dev/input` keyboards via `libevdev` + `xkbcommon`; output audio via

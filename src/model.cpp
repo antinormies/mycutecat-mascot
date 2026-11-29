@@ -619,7 +619,7 @@ bool Model::load(const std::string& path, std::string* error) {
                 glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
             auto fix = [](SkinVertex& v, const glm::vec3& hand, int handJoint, int a1,
                           int a2) {
-                if (glm::distance(v.position, hand) > 0.18f) return;
+                if (glm::distance(v.position, hand) > 0.30f) return;
                 bool touched = false;
                 for (int k = 0; k < 4; ++k) {
                     const int j = static_cast<int>(v.joints[k]);

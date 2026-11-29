@@ -335,6 +335,10 @@ struct SeatedPose {
     float sideLeanDeg = 0.0f;
     float hipRollDeg = 0.0f;
     float headDownDeg = 0.0f;
+    float lArmRaiseDeg = 0.0f;
+    float rArmRaiseDeg = 0.0f;
+    float lElbowDeg = 0.0f;
+    float rElbowDeg = 0.0f;
     float headTiltDeg = 0.0f;
     // Dangling legs hang straight down past the screen edge: the skirt falls
     // naturally and the wide-knee squat never appears.
@@ -350,7 +354,7 @@ struct SeatedPose {
     glm::vec3 rHandAim{-0.10f, -0.45f, 0.88f};
 };
 
-enum class Gesture { Wave = 0, Happy = 1, Surprised = 2 };
+enum class Gesture { Wave = 0, Happy = 1, Surprised = 2, Stretch = 3 };
 
 struct AnimState {
     const Model* model = nullptr;
@@ -416,6 +420,9 @@ struct AnimState {
 
     float lookYaw = 0.0f;
     float lookPitch = 0.0f;
+    double nextGlance = 2.0;
+    float glanceYaw = 0.0f;
+    float glancePitch = 0.0f;
     float walkTime = 0.0f;
     float runTime = 0.0f;
     float danceTime = 0.0f;
@@ -501,6 +508,29 @@ void buildSeated(AnimState& s, const SeatedPose& spec, std::vector<LocalTRS>& ou
         s.solver.applyWorldDelta(
             out, s.scratchGlobals, arms[side],
             glm::angleAxis(inward * kDeg, glm::vec3(0.0f, 0.0f, 1.0f)));
+    }
+    // FK arm gestures for the alive idle: raise the upper arms sideways and
+    // bend the elbows, so the hands stay in the authored palm orientation.
+    const float sign = 1.0f;
+    if (std::abs(spec.lArmRaiseDeg) > 0.01f) {
+        s.solver.applyWorldDelta(
+            out, s.scratchGlobals, rig.lArm,
+            glm::angleAxis(sign * spec.lArmRaiseDeg * kDeg, glm::vec3(0.0f, 0.0f, 1.0f)));
+    }
+    if (std::abs(spec.rArmRaiseDeg) > 0.01f) {
+        s.solver.applyWorldDelta(
+            out, s.scratchGlobals, rig.rArm,
+            glm::angleAxis(-sign * spec.rArmRaiseDeg * kDeg, glm::vec3(0.0f, 0.0f, 1.0f)));
+    }
+    if (std::abs(spec.lElbowDeg) > 0.01f) {
+        s.solver.applyWorldDelta(
+            out, s.scratchGlobals, rig.lForeArm,
+            glm::angleAxis(sign * spec.lElbowDeg * kDeg, glm::vec3(0.0f, 0.0f, 1.0f)));
+    }
+    if (std::abs(spec.rElbowDeg) > 0.01f) {
+        s.solver.applyWorldDelta(
+            out, s.scratchGlobals, rig.rForeArm,
+            glm::angleAxis(-sign * spec.rElbowDeg * kDeg, glm::vec3(0.0f, 0.0f, 1.0f)));
     }
 }
 
@@ -678,8 +708,9 @@ void Animator::update(const AnimInputs& inputs) {
         if (s.lastActivity == 0.0) {
             s.lastActivity = now;
         }
-        s.nextFidget = now + 8.0 +
+        s.nextFidget = now + 4.0 +
                        std::uniform_real_distribution<float>(0.0f, 6.0f)(s.rng);
+        s.nextGlance = now + 1.0;
         s.nextAutoSing = now + 40.0;
     }
     s.worldHalfWidth = std::max(0.4f, inputs.worldHalfWidth);
@@ -851,16 +882,21 @@ void Animator::update(const AnimInputs& inputs) {
     if (now >= s.nextFidget && !asleep && !jumpNow && !locoNow && !danceNow && !singNow) {
         s.fidgetStart = now;
         s.fidgetDur = 1.6;
-        const bool wave = (s.rng() % 2u) == 0u;
-        s.fidgetAmp = wave ? 0.0f : 1.0f;
-        if (wave) {
+        const unsigned pick = s.rng() % 3u;
+        s.fidgetAmp = pick == 2u ? 1.0f : 0.0f;
+        if (pick < 2u) {
             s.gestStart = now;
-            s.gestDur = 1.5;
-            s.gestKind = Gesture::Wave;
-            s.gestScale = 0.75f;
+            s.gestDur = pick == 0u ? 1.5 : 2.2;
+            s.gestKind = pick == 0u ? Gesture::Wave : Gesture::Stretch;
+            s.gestScale = pick == 0u ? 0.85f : 0.7f;
             s.fidgetAmp = 0.0f;
         }
-        s.nextFidget = now + 8.0 + std::uniform_real_distribution<float>(0.0f, 12.0f)(s.rng);
+        s.nextFidget = now + 4.0 + std::uniform_real_distribution<float>(0.0f, 6.0f)(s.rng);
+    }
+    if (!asleep && !jumpNow && !locoNow && !danceNow && !singNow && now >= s.nextGlance) {
+        s.glanceYaw = std::uniform_real_distribution<float>(-26.0f, 26.0f)(s.rng);
+        s.glancePitch = std::uniform_real_distribution<float>(-7.0f, 9.0f)(s.rng);
+        s.nextGlance = now + 1.2 + std::uniform_real_distribution<float>(0.0f, 1.8f)(s.rng);
     }
     const double fidgetAge = now - s.fidgetStart;
     const float fidgetTilt =
@@ -875,10 +911,10 @@ void Animator::update(const AnimInputs& inputs) {
     if (s.wSit > 0.0f) {
         SeatedPose p;
         const float shift = std::sin(s.swingPhase);
-        p.headTiltDeg = 1.2f * std::sin(s.breathPhase * 0.5f);
-        p.hipRollDeg = 1.4f * shift;
-        p.sideLeanDeg = -0.8f * shift;
-        p.twistDeg = 0.7f * std::sin(s.swingPhase * 0.71f);
+        p.headTiltDeg = 2.0f * std::sin(s.breathPhase * 0.5f);
+        p.hipRollDeg = 2.6f * shift;
+        p.sideLeanDeg = -1.3f * shift;
+        p.twistDeg = 1.0f * std::sin(s.swingPhase * 0.71f);
         buildSeated(s, p, s.scratchPose);
         blendInto(s.blended, s.scratchPose, s.wSit, total);
     }
@@ -891,7 +927,7 @@ void Animator::update(const AnimInputs& inputs) {
         p.headDownDeg = 15.0f + 1.2f * tap;
         p.headTiltDeg = 1.2f * std::sin(s.swingPhase * 0.7f);
         p.hipRollDeg = 0.5f * std::sin(s.swingPhase);
-        p.twistDeg = 0.7f * std::sin(s.swingPhase * 0.71f);
+        p.twistDeg = 1.0f * std::sin(s.swingPhase * 0.71f);
         buildSeated(s, p, s.scratchPose);
         blendInto(s.blended, s.scratchPose, s.wType, total);
     }
@@ -911,12 +947,27 @@ void Animator::update(const AnimInputs& inputs) {
                                0.0f, 1.0f);
         const float amp = s.gestScale * smooth01(u / 0.22f) * smooth01((1.0f - u) / 0.28f);
         if (s.gestKind == Gesture::Wave) {
-            p.headTiltDeg = 9.0f * amp;
+            const float wave = std::sin(static_cast<float>(now) * 12.0f);
+            p.lArmRaiseDeg = 44.0f * amp;
+            p.lElbowDeg = (80.0f + 16.0f * wave) * amp;
+            p.headTiltDeg = 7.0f * amp;
             p.sideLeanDeg = 3.0f * amp;
             p.hipRollDeg = 1.0f * amp;
         } else if (s.gestKind == Gesture::Happy) {
+            p.lArmRaiseDeg = 18.0f * amp;
+            p.rArmRaiseDeg = 18.0f * amp;
+            p.lElbowDeg = 10.0f * amp;
+            p.rElbowDeg = 10.0f * amp;
             p.headDownDeg = -5.0f * amp;
             p.hipRollDeg = 1.6f * amp;
+        } else if (s.gestKind == Gesture::Stretch) {
+            p.lArmRaiseDeg = 44.0f * amp;
+            p.rArmRaiseDeg = 44.0f * amp;
+            p.lElbowDeg = 8.0f * amp;
+            p.rElbowDeg = 8.0f * amp;
+            p.leanDeg = 4.5f - 8.0f * amp;
+            p.headDownDeg = -6.0f * amp;
+            p.hipRollDeg = 0.8f * amp;
         } else {
             p.leanDeg = 4.5f - 10.0f * amp;
             p.headDownDeg = -7.0f * amp;
@@ -952,8 +1003,11 @@ void Animator::update(const AnimInputs& inputs) {
     // ---- post pass: bounce, breathing, look-at, accents -------------------
     const float beatB = s.beatBounce * (s.wDance + 0.7f * s.wSing + 0.5f * s.groove);
     const float typeBob = 0.007f * std::sin(2.0f * s.tapPhase) * s.wType;
+    const float idleCalm =
+        clampf(1.0f - (s.wDance + s.wSing + s.wLoco + s.wJump), 0.0f, 1.0f);
+    const float idleBreathBob = 0.004f * std::sin(s.breathPhase) * idleCalm;
     s.blended[static_cast<std::size_t>(s.rig.hips)].translation.y +=
-        0.014f * beatB + typeBob;
+        0.014f * beatB + typeBob + idleBreathBob;
     for (LocalTRS& n : s.blended) {
         n.rotation = glm::normalize(n.rotation);
     }
@@ -961,7 +1015,7 @@ void Animator::update(const AnimInputs& inputs) {
 
     // breathing: chest rise, tiny shoulder motion
     {
-        const float amp = (asleep ? 1.5f : 1.0f) * 0.9f * kDeg;
+        const float amp = (asleep ? 1.6f : 1.5f) * 0.9f * kDeg;
         const float b = std::sin(s.breathPhase);
         s.solver.applyWorldDelta(s.blended, s.globals, s.rig.spine1,
                                  glm::angleAxis(0.9f * amp * b, glm::vec3(1.0f, 0.0f, 0.0f)));
@@ -973,8 +1027,11 @@ void Animator::update(const AnimInputs& inputs) {
     {
         const glm::vec2 ndc = inputs.pointerValid ? inputs.pointerNdc : glm::vec2(0.0f);
         const float lookScale = 1.0f - 0.55f * s.wLoco - 0.85f * s.wSleep;
-        const float targetYaw = clampf(ndc.x * 34.0f, -28.0f, 28.0f) * lookScale;
-        const float targetPitch = clampf(-ndc.y * 18.0f, -14.0f, 14.0f) * lookScale;
+        const float targetYaw =
+            clampf(ndc.x * 34.0f + s.glanceYaw * 0.85f, -32.0f, 32.0f) * lookScale;
+        const float idleNod = 0.9f * std::sin(s.breathPhase * 1.1f) * idleCalm;
+        const float targetPitch =
+            clampf(-ndc.y * 18.0f + s.glancePitch * 0.7f + idleNod, -18.0f, 18.0f) * lookScale;
         s.lookYaw = approachTau(s.lookYaw, targetYaw, 0.22f, 0.22f, dt);
         s.lookPitch = approachTau(s.lookPitch, targetPitch, 0.18f, 0.18f, dt);
         const float typingPitch = 15.0f * s.wType;
@@ -1023,18 +1080,44 @@ void Animator::update(const AnimInputs& inputs) {
         }
     }
 
-    // Left-wrist guard for the dance/sing clips: the authored wrist keys twist
-    // this hand far from its rest orientation and the hand's sleeve accessory
-    // bones amplify it, stretching the palm. Keep the left hand at its authored
-    // rest transform relative to the forearm while the arm itself dances.
-    const float danceHand = clampf(s.wDance + s.wSing, 0.0f, 1.0f);
-    if (danceHand > 0.001f) {
-        const Node& handRest = s.model->node(s.rig.lHand);
-        LocalTRS& hand = s.blended[static_cast<std::size_t>(s.rig.lHand)];
-        hand.translation = glm::mix(hand.translation, handRest.rest.translation, danceHand);
-        hand.rotation = glm::slerp(hand.rotation, handRest.rest.rotation, danceHand);
-    }
+    // Let the authored wrist keys drive the dance hands again now that the
+    // hand skin is bound to LeftHand/RightHand (the old guard made the hand
+    // stiff and clipped through the body when it came forward).
     s.solver.computeGlobals(s.blended, s.globals);
+
+    // ---- idle life layer --------------------------------------------------
+    const float idleArm =
+        clampf(s.wSit + 0.55f * s.wType + 0.25f * s.wSleep, 0.0f, 1.0f) * idleCalm;
+    if (idleArm > 0.01f) {
+        const float breathe = std::sin(s.breathPhase * 0.8f);
+        const float sway = std::sin(s.swingPhase * 0.55f);
+        for (int side = 0; side < 2; ++side) {
+            const int arm = side == 0 ? s.rig.lArm : s.rig.rArm;
+            const float sgn = side == 0 ? 1.0f : -1.0f;
+            const float ax = (2.8f * breathe + 6.5f * fidgetTilt) * idleArm;
+            const float az = 1.4f * sway * sgn * idleArm;
+            s.solver.applyWorldDelta(
+                s.blended, s.globals, arm,
+                glm::angleAxis(ax * kDeg, glm::vec3(1.0f, 0.0f, 0.0f)) *
+                    glm::angleAxis(az * kDeg, glm::vec3(0.0f, 0.0f, 1.0f)));
+            if (fidgetTilt > 0.01f) {
+                const int fore = side == 0 ? s.rig.lForeArm : s.rig.rForeArm;
+                s.solver.applyWorldDelta(
+                    s.blended, s.globals, fore,
+                    glm::angleAxis(4.5f * fidgetTilt * idleArm * kDeg,
+                                   glm::vec3(1.0f, 0.0f, 0.0f)));
+            }
+        }
+        const float tap = 2.5f * std::sin(s.swingPhase * 1.7f) * idleArm;
+        if (std::abs(tap) > 0.01f) {
+            s.solver.applyWorldDelta(
+                s.blended, s.globals, s.rig.lFoot,
+                glm::angleAxis(tap * kDeg, glm::vec3(1.0f, 0.0f, 0.0f)));
+            s.solver.applyWorldDelta(
+                s.blended, s.globals, s.rig.rFoot,
+                glm::angleAxis(-tap * kDeg, glm::vec3(1.0f, 0.0f, 0.0f)));
+        }
+    }
 
     // ---- outputs ---------------------------------------------------------
     s.model->computeSkinMatrices(s.globals, s.skin);

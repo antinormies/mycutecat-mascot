@@ -80,7 +80,9 @@ It supports `--alpha`, `--yaw <deg>`, `--model <path>`, `--loop`, and keys 1–4
 ## Animation design
 - Clip playback with crossfade (0.25–0.5 s) between poses; per-node slerp/lerp.
 - Procedural layer after clip sampling: breathing (spine), head look-at (clamped),
-  idle sway, breathing, head look/tilt, typing lean-and-bob, sleep slump. No limb IK.
+  idle sway, breathing, glances/look-at, FK paw waves/stretches, arm sway, foot taps,
+  typing lean-and-bob, sleep slump. No limb IK. Hand skin weights are repaired at load
+  (hand-region accessory weights -> LeftHand/RightHand) and wrist cuffs reparented to forearms.
 - **No synthesized sit.** The skirt/apron is skinned to the legs; bending the legs into a sit
   tears the cloth, and the Mixamo hand chain has accessory children, so IK wrists flip the
   palms. The idle/typing/sleep states therefore keep the authored rest/A-pose limbs and only

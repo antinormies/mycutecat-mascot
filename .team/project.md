@@ -2,7 +2,7 @@
 
 ## Product
 A single, lightweight desktop 3D cat mascot for KDE Plasma (Wayland) that lives at the
-bottom edge of the screen. It sits, idles, looks around, reacts while the user types
+bottom edge of the screen. It idles there, looks around, reacts while the user types
 (paw-typing pose + speech bubbles), dances/sings along to any audio playing on the
 default output, sleeps when idle, and can walk/run/zoom on command. Fully local and
 offline; no cloud, no telemetry, no microphone.
@@ -80,7 +80,7 @@ It supports `--alpha`, `--yaw <deg>`, `--model <path>`, `--loop`, and keys 1–4
 ## Animation design
 - Clip playback with crossfade (0.25–0.5 s) between poses; per-node slerp/lerp.
 - Procedural layer after clip sampling: breathing (spine), head look-at (clamped),
-  idle sway, leg dangle, paw typing, skittish ear-less head tilts, sitting pose, sleep slump.
+  idle sway, breathing, head look/tilt, typing lean-and-bob, sleep slump. No limb IK.
 - **No synthesized sit.** The skirt/apron is skinned to the legs; bending the legs into a sit
   tears the cloth, and the Mixamo hand chain has accessory children, so IK wrists flip the
   palms. The idle/typing/sleep states therefore keep the authored rest/A-pose limbs and only
@@ -90,7 +90,7 @@ It supports `--alpha`, `--yaw <deg>`, `--model <path>`, `--loop`, and keys 1–4
   carry the reaction.
 - Music: stand and play `All_Night_Dance` (strip root drift), speed 0.9–1.15 modulated by
   level, every 4th beat add a subtle hip/arm accent, occasional spin/jump on big drops.
-  Back to sit after ~4 s of silence.
+  Back to the authored idle after ~4 s of silence.
 - Sleep after 3 min without typing/audio; slow breathing and head droop; wake instantly.
 - Walk/Run/dance/sing play the original clips; walk/run face ±90° (direction of travel).
   Jump plays the flip clip in place with a procedural 0.30 m hop; the app widens the camera

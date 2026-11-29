@@ -8,7 +8,7 @@ on the machine, fully offline, light in memory. User asked explicitly for Rust o
 
 ## Current state (final)
 - All units complete. Installed at `~/.local/opt/catmascot`, launcher/icon/autostart installed,
-  app runs transparently at the bottom edge (360x620 physical, 3/4 camera, 0.75 default zoom).
+  app runs transparently at the bottom edge (360x620 physical, 3/4 camera, feet grounded).
 - Final idle pose: the model's authored A-pose limbs with procedural hips/spine/head sway.
   No limb IK (the skirt apron is skinned to the legs and tears under a synthetic sit; IK wrists
   flipped the accessory-heavy hands). Walk/run/jump/dance/sing use the original clips. Clock

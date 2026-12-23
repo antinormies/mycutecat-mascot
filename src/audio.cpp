@@ -1,5 +1,6 @@
 // Sink-monitor audio analysis through parec. Local only: never the microphone.
 #include "audio.h"
+#include "rhythm.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -15,7 +16,6 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <mutex>
 #include <numbers>
 #include <thread>
@@ -30,10 +30,6 @@ constexpr int kFrameBytes = kFrameSamples * 2;
 constexpr int kN = 512;                                // FFT size
 constexpr int kHop = 256;
 constexpr int kBins = kN / 2 + 1;
-constexpr double kFluxHistorySeconds = 1.5;
-constexpr size_t kFluxHistoryMax = size_t(kFluxHistorySeconds * kRate / kHop) + 2; // ~94
-constexpr double kBeatRefractory = 0.22;
-constexpr float kSilenceDb = -55.0f;
 
 double monoSeconds() {
     struct timespec ts {};
@@ -69,31 +65,16 @@ struct Analyzer {
     int rev[kN] {};
     float re[kN] {};
     float im[kN] {};
-    float prevMag[kBins] {};
-    bool havePrev = false;
 
     std::vector<float> pend; // samples not yet consumed by a 512 window
 
-    std::deque<float> fluxHist;
-    float threshold = 0.0f;
-    float frameDb = -90.0f; // instantaneous level of the frame being analysed
 
     // smoothed values
     float rmsDb = -90.0f;
     float level = 0.0f;
     float bass = 0.0f;
 
-    // beats
-    std::uint64_t beats = 0;
-    double lastBeat = -1e9;
-    double prevBeat = -1e9;
-    std::deque<double> intervals;
-    float bpm = 0.0f;
-
-    // music detection
-    bool music = false;
-    double loudSince = -1.0;
-    double quietSince = -1.0;
+    Rhythm rhythm{double(kRate) / kHop, kBins};
     double musicFor = 0.0;
 
     Analyzer() {
@@ -125,7 +106,6 @@ struct Analyzer {
             }
             rev[i] = r;
         }
-        for (size_t i = 0; i < kFluxHistoryMax; ++i) fluxHist.push_back(0.0f);
     }
 
     void fft() {
@@ -167,65 +147,6 @@ struct Analyzer {
         pend.erase(pend.begin(), pend.begin() + kHop);
     }
 
-    void spectralFlux(const float* mag) {
-        if (!havePrev) {
-            std::copy(mag, mag + kBins, prevMag);
-            havePrev = true;
-            return;
-        }
-        float flux = 0.0f;
-        for (int k = 1; k < kBins; ++k) {
-            float d = mag[k] - prevMag[k];
-            if (d > 0.0f) flux += d;
-        }
-        flux /= float(kBins - 1);
-        float energy = 0.0f;
-        for (int k = 1; k < kBins; ++k) energy += mag[k];
-        energy /= float(kBins - 1);
-        std::copy(mag, mag + kBins, prevMag);
-
-        // adaptive threshold: mean + 1.3 * std over the recent history
-        double sum = 0.0, sum2 = 0.0;
-        for (float v : fluxHist) {
-            sum += v;
-            sum2 += double(v) * double(v);
-        }
-        double n = double(std::max<size_t>(1, fluxHist.size()));
-        double mean = sum / n;
-        double var = std::max(0.0, sum2 / n - mean * mean);
-        double th = mean + 1.3 * std::sqrt(var);
-        th = std::max(th, mean * 1.6);
-        th = std::max(th, 1e-6);
-        threshold = float(th);
-
-        fluxHist.push_back(flux);
-        while (fluxHist.size() > kFluxHistoryMax) fluxHist.pop_front();
-
-        double now = monoSeconds();
-        if (flux > threshold && flux > 0.03f * energy && frameDb > kSilenceDb &&
-            now - lastBeat > kBeatRefractory) {
-            prevBeat = lastBeat;
-            lastBeat = now;
-            ++beats;
-            if (prevBeat > -1e8) {
-                double iv = now - prevBeat;
-                if (iv > 0.2 && iv < 3.0) {
-                    intervals.push_back(iv);
-                    while (intervals.size() > 9) intervals.pop_front();
-                }
-            }
-            if (!intervals.empty()) {
-                std::vector<double> v(intervals.begin(), intervals.end());
-                std::sort(v.begin(), v.end());
-                double med = v[v.size() / 2];
-                if (med > 1e-3) {
-                    float b = float(60.0 / med);
-                    bpm = std::min(180.0f, std::max(60.0f, b));
-                }
-            }
-        }
-    }
-
     void frame(const std::int16_t* samples, int n, double now) {
         // raw level
         double acc = 0.0;
@@ -255,7 +176,6 @@ struct Analyzer {
         float bassNow = clamp01(float(std::sqrt(lacc / double(n)) / 0.25));
         bass += (bassNow - bass) * (bassNow > bass ? 0.25f : 0.06f);
 
-        frameDb = db;
         level = clamp01((rmsDb + 60.0f) / 50.0f);
 
         // spectrum
@@ -264,30 +184,10 @@ struct Analyzer {
         float mag[kBins];
         while (pend.size() >= size_t(kN)) {
             stftFrame(mag);
-            spectralFlux(mag);
+            rhythm.push(mag, db, now);
         }
 
-        // music with hysteresis
-        if (rmsDb > -42.0f) {
-            if (loudSince < 0.0) loudSince = now;
-            quietSince = -1.0;
-            if (!music && now - loudSince >= 1.2) {
-                music = true;
-                musicFor = 0.0f;
-            }
-        } else if (rmsDb < -48.0f) {
-            if (quietSince < 0.0) quietSince = now;
-            loudSince = -1.0;
-            if (music && now - quietSince >= 3.0) {
-                music = false;
-                musicFor = 0.0f;
-                bpm = 0.0f;
-                intervals.clear();
-            }
-        } else {
-            // in between: hold both timers
-        }
-        if (music) musicFor += 0.020;
+        musicFor = rhythm.music() ? musicFor + 0.020 : 0.0;
     }
 };
 
@@ -314,13 +214,14 @@ struct AudioMonitor::Impl {
         snap.rmsDb = an.rmsDb;
         snap.level = an.level;
         snap.bass = an.bass;
-        snap.music = an.music;
-        snap.bpm = an.bpm;
+        snap.brightness = clamp01((an.rhythm.hiss() - 0.04f) / 0.24f);
+        snap.music = an.rhythm.music();
+        snap.bpm = an.rhythm.bpm();
         snap.beats = beats;
         snap.musicForSeconds = float(an.musicFor);
         snap.device = "@DEFAULT_MONITOR@";
         snap.running = runningFlag.load(std::memory_order_relaxed);
-        lastBeatMono = an.lastBeat;
+        lastBeatMono = an.rhythm.lastBeat();
     }
 
     bool spawnChild() {
@@ -437,17 +338,17 @@ struct AudioMonitor::Impl {
                     std::memcpy(frame.data() + fill, buf + off, size_t(n) - off);
                     fill += size_t(n) - off;
                 }
-                publish(an, an.beats);
+                publish(an, an.rhythm.beats());
             }
             if (n == 0) eof = true;
             else if (n < 0 && errno != EAGAIN && errno != EINTR) eof = true;
             if (eof) {
-                publish(an, an.beats);
+                publish(an, an.rhythm.beats());
                 closeChild();
                 waitRetry(2000);
             }
         }
-        publish(an, an.beats);
+        publish(an, an.rhythm.beats());
         closeChild();
     }
 };

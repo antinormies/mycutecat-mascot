@@ -39,6 +39,7 @@ enum GlyphIndex {
 
 constexpr std::size_t kMaxParticles = 32;
 constexpr std::size_t kMaxQueued = 2;
+constexpr int kMaxLines = 5;
 constexpr float kFadeIn = 0.15f;
 constexpr float kFadeOut = 0.25f;
 constexpr float kMinHold = 0.35f;
@@ -437,11 +438,11 @@ struct Overlay::Impl {
         const float padY = 12.0f * unit;
         const float radius = 16.0f * unit;
         const float shadowPad = 10.0f * unit;
-        const float maxTextW = 300.0f * unit;
+        const float maxTextW = 380.0f * unit;
 
         PangoFontDescription* desc = makeFont(fontPx, true);
 
-        // Pass 1: measure with wrapping, 3-line cap and an ellipsis.
+        // Pass 1: measure with wrapping, a line cap and an ellipsis.
         cairo_surface_t* scratch = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
         cairo_t* cr = cairo_create(scratch);
         applyFontOptions(cr);
@@ -450,7 +451,7 @@ struct Overlay::Impl {
         pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
         pango_layout_set_width(layout, static_cast<int>(maxTextW * PANGO_SCALE));
         pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-        pango_layout_set_height(layout, -3);
+        pango_layout_set_height(layout, -kMaxLines);
         pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
         pango_layout_set_text(layout, bubble.text.c_str(), -1);
 
@@ -651,8 +652,8 @@ struct Overlay::Impl {
             tailX = std::clamp(tailX, left + radius * 0.5f - tailWf * 0.5f,
                                left + bubbleW - radius * 0.5f - tailWf * 0.5f);
             glBindTexture(GL_TEXTURE_2D, tailTex);
-            // Overlaps the body edge by ~2px so the fill reads as one shape.
-            drawQuad(tailX, bottom - 2.0f * unit, tailWf, tailHf, 0.0f, 0.0f, 1.0f, 1.0f,
+            // The texture ends in 10px of shadow; overlap the body edge by ~2px so the fill reads as one shape.
+            drawQuad(tailX, bottom - (10.0f * s + 2.0f) * unit, tailWf, tailHf, 0.0f, 0.0f, 1.0f, 1.0f,
                      alpha, fbW, fbH);
         }
         (void)scale;
@@ -907,7 +908,17 @@ void Overlay::emit(OverlayGlyph glyph, double nowSeconds, int count) {
     }
 }
 
+void Overlay::show(const std::string& utf8, double nowSeconds, float holdSeconds) {
+    clearBubbles();
+    say(utf8, nowSeconds, holdSeconds);
+}
+
 void Overlay::clear() {
+    clearBubbles();
+    impl_->particles.clear();
+}
+
+void Overlay::clearBubbles() {
     Impl& d = *impl_;
     d.releaseBubble(d.current);
     for (Bubble& b : d.queue) {
@@ -915,7 +926,6 @@ void Overlay::clear() {
     }
     d.queue.clear();
     d.hasCurrent = false;
-    d.particles.clear();
 }
 
 void Overlay::update(double nowSeconds) {

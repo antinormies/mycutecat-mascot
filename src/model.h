@@ -58,6 +58,29 @@ struct Clip {
     std::string name;
     float duration = 0.0f;
     std::vector<ClipChannel> channels;
+    // Optional face track: morphTimes.size() rows of morphTargets().size() weights.
+    std::vector<float> morphTimes;
+    std::vector<float> morphValues;
+};
+
+// One contiguous index range drawn with one base-colour texture.
+struct SubMesh {
+    std::string name;
+    std::uint32_t firstIndex = 0;
+    std::uint32_t indexCount = 0;
+    int texture = 0;      // index into baseColorTextures()
+    bool morphed = false; // vertices move with the face weights
+};
+
+struct MorphDelta {
+    std::uint32_t vertex = 0; // index into primitive().vertices
+    glm::vec3 position{0.0f};
+    glm::vec3 normal{0.0f};
+};
+
+struct MorphTarget {
+    std::string name; // ARKit blendshape name, e.g. "jawOpen"
+    std::vector<MorphDelta> deltas;
 };
 
 struct TextureData {
@@ -93,10 +116,16 @@ public:
     const Clip& clip(int index) const;
     int findClip(std::string_view name) const; // exact, else case-insensitive substring; -1
 
+    // All parts merged into one vertex/index buffer; subMeshes() splits it.
     const Primitive& primitive() const;
-    const TextureData& baseColorTexture() const;
-    const TextureData& normalTexture() const;
-    const TextureData& metallicRoughnessTexture() const;
+    const std::vector<SubMesh>& subMeshes() const;
+    const std::vector<TextureData>& baseColorTextures() const;
+
+    // Face blendshapes. All deltas lie in [morphFirstVertex, +morphVertexCount).
+    const std::vector<MorphTarget>& morphTargets() const;
+    int findMorph(std::string_view name) const; // -1 if absent
+    std::uint32_t morphFirstVertex() const;
+    std::uint32_t morphVertexCount() const;
     // Frees CPU-side texture pixels after the renderer uploaded GPU copies.
     void releaseTextureData();
 
@@ -109,6 +138,9 @@ public:
     // Samples clip at time (seconds). Loops time into [0,duration). Writes only
     // nodes that have channels; call restPose() first. locals must be sized.
     void sampleClip(int clipIndex, float timeSeconds, std::vector<LocalTRS>& locals) const;
+
+    // Samples the clip's face weights (0 for every target when it has none).
+    void sampleClipMorphs(int clipIndex, float timeSeconds, std::vector<float>& weights) const;
 
     // Computes global node matrices (locals.size() entries), parents before children.
     void computeGlobals(const std::vector<LocalTRS>& locals,

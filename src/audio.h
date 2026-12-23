@@ -14,6 +14,7 @@ struct AudioStatus {
     float rmsDb = -90.0f;   // smoothed level, dBFS
     float level = 0.0f;     // smoothed 0..1 (perceptual-ish)
     float bass = 0.0f;      // 0..1 low-band energy
+    float brightness = 0.0f; // 0 soft and tonal .. 1 drums and hiss
     float beatPulse = 0.0f; // 1.0 right after a beat, decays
     float bpm = 0.0f;       // 0 when unknown
     std::uint64_t beats = 0;

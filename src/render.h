@@ -38,6 +38,9 @@ public:
     // Clears color (transparent ? alpha 0 : dark studio backdrop) and depth.
     void beginFrame(bool transparent);
 
+    // Face shape weights in Model::morphTargets() order; uploads only on change.
+    void setMorphWeights(const std::vector<float>& weights);
+
     // Draws the skinned cat. skinMatrices.size() == model.skinJoints().size().
     void drawCat(const std::vector<glm::mat4>& skinMatrices,
                  const glm::mat4& modelMatrix,
@@ -56,6 +59,9 @@ public:
     std::string lastError() const;
 
 private:
+    void releaseModel();
+    void uploadFace();
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

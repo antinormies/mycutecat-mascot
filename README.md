@@ -1,13 +1,11 @@
 # CatMascot
 
-A tiny, fully local 3D cat mascot that lives at the bottom edge of the KDE desktop.
-She idles at the bottom edge, reacts while you type, dances and sings along to whatever is playing
-on your speakers, sleeps when things are quiet, and takes requests ("dance", "jump",
-"walk", "sleep"…).
+A small 3D cat-girl mascot that lives at the bottom edge of the KDE desktop. She chats with
+you, acts out her replies with her whole body and face, dances on the beat of whatever is
+playing, can be petted and picked up, and sleeps when things are quiet.
 
-Native C++20 + OpenGL. No Electron, no browser engine, no network, no microphone, no
-account. Measured footprint on the target laptop: **~59 MB PSS** (shared libraries
-included), smooth 60 fps on an Intel UHD 620.
+Native C++20 + OpenGL. No Electron, no browser engine, no microphone. Everything runs locally
+except chat, which goes to one configured gateway and can be switched off.
 
 ![CatMascot icon](packaging/icons/catmascot-256.png)
 
@@ -15,18 +13,18 @@ included), smooth 60 fps on an Intel UHD 620.
 
 - **Transparent, always-on-top overlay** anchored to the bottom of the screen; everything
   around the cat is click-through, so it never blocks your work.
-- **Idle life**: perched on the bottom edge — breathing body bob, hip weight shifts, head
-  glances and mouse tracking, arm sway, hand/foot fidgets, and periodic paw waves and
-  full-body stretches. Limbs keep the model's authored A-pose; gestures use small FK rotations.
-- **Typing reactions**: she leans in, looks down at the keys and bobs with your typing
-  rhythm, plus short local quips driven by what you type (greetings, bugs, thanks, questions, "dance", "jump", "sleep"…). No LLM,
-  no keystrokes leave the machine.
-- **Music reactions**: detects program audio on the default output (sink monitor), dances
-  to the beat, throws floating notes, occasionally sings.
-- **Sleep** after three minutes of quiet, instant wake on input.
-- **Walk / run / jump** animations from the rigged model, plus deliberate easter-egg
-  commands.
-- **Lightweight and private**: C++/OpenGL, ~5 MB of GPU texture memory, no network calls.
+- **Chat**: double-click her (or `catmascot --chat`) and write. The reply streams in, is cleaned
+  up, and is performed live: gestures, expressions, gaze, lip movement and speech bubbles.
+- **Body language**: 33 body clips and 51 face shapes, blended with live gaze, blinking, ear
+  twitches, nods, 16 emotions and text-driven lip-sync.
+- **Touch**: stroke her head to pet her, drag to carry her, click to poke her.
+- **Music**: finds the tempo, dances on the beat, picks one of seven styles that fits the
+  energy (sway, ballet, cute, groove, idol pop, hip-hop, headbang), and sings now and then.
+  Her head, ears and tail follow the beat too, and notes float up. Speech is told apart from music: she listens instead of dancing.
+- **Typing reactions**: she types along calmly, with short local quips. Keystrokes never leave
+  the machine.
+- **Idle life**: looks around, follows the mouse, stretches, gets bored, then falls asleep after
+  three minutes of quiet.
 
 ## Install (Arch / KDE Plasma, XWayland)
 
@@ -58,7 +56,8 @@ time. Music reactions work without this step.
 - **Scroll** over the cat to resize it (0.75–1.25×), remembered.
 - **Right-click** the cat for pause, typing/music toggles, size, always-on-top, autostart
   and quit.
-- **Left-click** for a little reaction.
+- **Left-click** for a little reaction, **double-click** to talk to her (Esc closes the box).
+- **Stroke** her head with the mouse, without clicking, to pet her.
 
 ### Commands
 
@@ -67,6 +66,10 @@ running instance over a local socket:
 
 ```bash
 catmascot --status
+catmascot --chat                      # open the text box
+catmascot --ask "how are you?"        # talk to her from the shell
+catmascot --act ballet                # ballet, hiphop, idol, wave, laugh, heart, bow, shrug, think, ...
+catmascot --emotion happy             # happy, sad, shy, smug, sleepy, ...
 catmascot --say "hello from the shell"
 catmascot --dance
 catmascot --sing
@@ -93,28 +96,39 @@ typing=1
 music=1
 always_on_top=1
 clickable=1
+chat=1              # talk through the gateway
+chatter=0           # 1: she may start talking herself (uses credits)
+# gateway_url=https://gateway.dream-team.works
 # model=/path/to/other.glb
 ```
 
 Changes made in the menu are written back immediately.
+
+### Chat gateway
+
+The key is read from `~/.config/catmascot/gateway.key` (one line, `chmod 600`) or from
+`CATMASCOT_GATEWAY_KEY`. The key's app client needs a language model routed in the gateway
+console. Each reply uses gateway credits.
+
+Sent: your message, the last few messages of the chat (kept in memory only), what she is doing,
+music on/off with tempo and energy, and the rough time of day. Never sent: keystrokes, window
+titles, screen contents, track names. With `chatter=1` she may comment on music or petting by
+herself, at most every 5 minutes and 30 times a day.
 
 ## How it works
 
 - **Window**: GTK3 + `GtkGLArea` under XWayland (`GDK_BACKEND=x11`), with an RGBA visual,
   per-pixel alpha, `_NET_WM_STATE_ABOVE`, and an X11 input shape so only the cat's body
   receives clicks. HiDPI is handled with `GDK_SCALE=2` on this 1.75× desktop.
-- **3D**: the rigged `cat.glb` is parsed with `cgltf`; vertices are GPU-skinned with 32
-  joint matrices; the baked base-color texture is box-filtered to 1024 px. Four clips
-  (Walking, Running, Power Spin Jump, All Night Dance) are sampled and blended.
-- **Animation**: walk/run/jump/dance/sing play the model's original baked clips. A small
-  procedural upper-body layer adds breathing, hip weight-shift, head glances/look-at, arm
-  sway, paw waves, stretches, foot taps and sleep. Limbs stay in the authored rest/A-pose:
-  the skirt/apron is skinned to the legs, so
-  synthetic sits tear the cloth, and IK wrists flip the accessory-heavy hands. Hips root
-  motion is stripped; the app owns placement and jump height.
+- **3D**: `cat.glb` is parsed with `cgltf`; 16 parts are GPU-skinned with 41 bones, and the face
+  shapes are blended on the CPU (`src/model.cpp`, `src/render.cpp`).
+- **Animation** (`src/anim.cpp`): crossfades body clips by priority (held, petted, gesture,
+  conversation, typing, music, idle) and layers gaze, emotion, blinking and lip-sync on top.
+- **Mind**: `src/brain.cpp` streams from the gateway, `src/reply.cpp` turns any reply (tags,
+  `*actions*`, Markdown, JSON) into clean cues, `src/director.cpp` performs them.
 - **Senses**: `/dev/input` keyboards via `libevdev` + `xkbcommon`; output audio via
-  `parec` on `@DEFAULT_MONITOR@`, with RMS/bass/beat/BPM analysis (512-point FFT,
-  adaptive onset threshold).
+  `parec` on `@DEFAULT_MONITOR@`, with a 512-point FFT; `src/rhythm.cpp`
+  tracks tempo and beats and separates music from speech and noise.
 - **Text**: speech bubbles and note particles are Pango/Cairo textures composited in GL.
 
 ## Build
@@ -127,12 +141,12 @@ make check         # reaction table self-test
 Visual harnesses:
 
 ```bash
-GDK_BACKEND=x11 DISPLAY=:1 build/preview --shot /tmp/cat.png --clip All_Night_Dance --time 2
-GDK_BACKEND=x11 DISPLAY=:1 build-anim/anim_preview --mode typing --time 3 --shot /tmp/typing.png
+GDK_BACKEND=x11 DISPLAY=:1 build/preview --shot /tmp/cat.png --clip Cute_Dance --time 2
+make stage && build/stage --script "act wave; emotion happy; wait 1; shot /tmp/wave.png"
 ```
 
 Dependencies (Arch packages): `gtk3`, `libepoxy`, `libevdev`, `xkbcommon`, `cairo`,
-`pango`, `mesa`, `ffmpeg`/`paplay` only for the optional audio test. Vendored:
+`pango`, `mesa`, `curl`, `json-glib`, `ffmpeg`/`paplay` only for the optional audio test. Vendored:
 `cgltf`, `stb_image`, `stb_image_write`, `glm` (see `third_party/`), all permissively
 licensed.
 
@@ -147,7 +161,7 @@ licensed.
 
 - The window must run through **XWayland**: native Wayland toplevels cannot position
   themselves at the screen edge or make themselves click-through.
-- No lip-sync: the rig has no jaw/morph targets, so "singing" is performed with the body,
-  head, dance clip and floating notes.
-- The mascot reacts to any sustained program audio, including videos; that is intentional.
-- The model `cat.glb` is the user's asset and is not redistributed with this repository.
+- She speaks in bubbles; there is no voice.
+- Her eyes follow the mouse only where XWayland can see it, which is mostly over X11 windows.
+- Music detection was tuned on synthetic songs and short voice clips; odd material can fool it.
+- The model `assets/cat.glb` belongs to its owner; no licence to reuse it is given here.

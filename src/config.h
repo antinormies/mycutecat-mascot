@@ -15,6 +15,11 @@ struct Config {
     bool clickable = true;
     std::string modelPath;   // empty = auto-detect
 
+    // Chat through the gateway. Off means no network traffic at all.
+    bool chatEnabled = true;
+    bool chatterEnabled = false; // may start talking herself; every reply costs credits
+    std::string gatewayUrl = "https://gateway.dream-team.works";
+
     // Missing file is not an error (defaults are used).
     bool load(std::string* error);
     bool save(std::string* error) const;
@@ -25,6 +30,9 @@ struct Config {
     static std::string configDir();
     static std::string configPath();
     static std::string autostartPath();
+    static std::string gatewayKeyPath();
+    // $CATMASCOT_GATEWAY_KEY, else the first line of gatewayKeyPath().
+    static std::string gatewayKey();
     static std::string exePath();
     static std::string exeDir();
 

@@ -3,7 +3,8 @@
 ## Goal
 Ship a working, installed desktop mascot: cat.glb rendered as a transparent always-on-top
 overlay at the bottom edge of the KDE desktop, reacting to global typing and to music playing
-on the machine, fully offline, light in memory. User asked explicitly for Rust or C++ for the
+on the machine, light in memory. (Originally fully offline; since 2026-12-23 the user wants
+LLM chat through gateway.dream-team.works, see README "Chat gateway".) User asked explicitly for Rust or C++ for the
 3D backend → C++20 (Rust toolchain absent).
 
 ## Current state (final)

@@ -202,16 +202,28 @@ struct Renderer::Impl {
     GLuint vao = 0;
     GLuint vbo = 0;
     GLuint ebo = 0;
-    GLsizei indexCount = 0;
+    std::vector<SubMesh> subMeshes;
+    std::vector<GLuint> baseColorTextures;
+
+    // The face streams position+normal from its own buffer so that changing an
+    // expression never touches (or stalls on) the static geometry.
+    struct FaceVertex {
+        glm::vec3 position;
+        glm::vec3 normal;
+    };
+    GLuint faceVao = 0;
+    GLuint faceVbo = 0;
+    std::uint32_t faceFirst = 0;
+    std::vector<FaceVertex> faceBase;
+    std::vector<FaceVertex> faceNow;
+    std::vector<MorphTarget> morphs;
+    std::vector<float> morphWeights;
 
     GLuint shadowProgram = 0;
     GLuint shadowVao = 0;
     GLuint shadowVbo = 0;
     GLuint shadowTexture = 0;
 
-    GLuint baseColorTexture = 0;
-    GLuint normalTexture = 0;
-    GLuint metallicRoughnessTexture = 0;
 
     GLint uViewProj = -1;
     GLint uModel = -1;
@@ -376,26 +388,9 @@ bool Renderer::init(std::string* error) {
 
 void Renderer::shutdown() {
     Impl& s = *impl_;
-    if (s.baseColorTexture) {
-        glDeleteTextures(1, &s.baseColorTexture);
-    }
-    if (s.normalTexture) {
-        glDeleteTextures(1, &s.normalTexture);
-    }
-    if (s.metallicRoughnessTexture) {
-        glDeleteTextures(1, &s.metallicRoughnessTexture);
-    }
+    releaseModel();
     if (s.shadowTexture) {
         glDeleteTextures(1, &s.shadowTexture);
-    }
-    if (s.ebo) {
-        glDeleteBuffers(1, &s.ebo);
-    }
-    if (s.vbo) {
-        glDeleteBuffers(1, &s.vbo);
-    }
-    if (s.vao) {
-        glDeleteVertexArrays(1, &s.vao);
     }
     if (s.shadowVbo) {
         glDeleteBuffers(1, &s.shadowVbo);
@@ -500,29 +495,7 @@ bool Renderer::uploadModel(const Model& model, std::string* error) {
         return false;
     }
 
-    if (s.vao) {
-        glDeleteVertexArrays(1, &s.vao);
-        s.vao = 0;
-    }
-    if (s.vbo) {
-        glDeleteBuffers(1, &s.vbo);
-        s.vbo = 0;
-    }
-    if (s.ebo) {
-        glDeleteBuffers(1, &s.ebo);
-        s.ebo = 0;
-    }
-    auto releaseTexture = [](GLuint& texture) {
-        if (texture) {
-            glDeleteTextures(1, &texture);
-            texture = 0;
-        }
-    };
-    releaseTexture(s.baseColorTexture);
-    releaseTexture(s.normalTexture);
-    releaseTexture(s.metallicRoughnessTexture);
-    s.modelUploaded = false;
-    s.indexCount = 0;
+    releaseModel();
 
     const Primitive& primitive = model.primitive();
     if (primitive.vertices.empty() || primitive.indices.empty()) {
@@ -549,21 +522,53 @@ bool Renderer::uploadModel(const Model& model, std::string* error) {
                  primitive.indices.data(), GL_STATIC_DRAW);
 
     const GLsizei stride = static_cast<GLsizei>(sizeof(SkinVertex));
+    const auto offset = [](std::size_t bytes) { return reinterpret_cast<const void*>(bytes); };
+    // Attributes 2..4 (uv, joints, weights) starting at vertex `first`.
+    const auto bindStatic = [&](std::size_t first) {
+        const std::size_t start = first * sizeof(SkinVertex);
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride,
+                              offset(start + offsetof(SkinVertex, uv)));
+        glEnableVertexAttribArray(3);
+        glVertexAttribIPointer(3, 4, GL_UNSIGNED_INT, stride,
+                               offset(start + offsetof(SkinVertex, joints)));
+        glEnableVertexAttribArray(4);
+        glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, stride,
+                              offset(start + offsetof(SkinVertex, weights)));
+    };
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<const void*>(offsetof(SkinVertex, position)));
+                          offset(offsetof(SkinVertex, position)));
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<const void*>(offsetof(SkinVertex, normal)));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<const void*>(offsetof(SkinVertex, uv)));
-    glEnableVertexAttribArray(3);
-    glVertexAttribIPointer(3, 4, GL_UNSIGNED_INT, stride,
-                           reinterpret_cast<const void*>(offsetof(SkinVertex, joints)));
-    glEnableVertexAttribArray(4);
-    glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<const void*>(offsetof(SkinVertex, weights)));
+                          offset(offsetof(SkinVertex, normal)));
+    bindStatic(0);
+
+    if (model.morphVertexCount() > 0) {
+        s.faceFirst = model.morphFirstVertex();
+        s.morphs = model.morphTargets();
+        s.morphWeights.assign(s.morphs.size(), 0.0f);
+        s.faceBase.resize(model.morphVertexCount());
+        for (std::size_t i = 0; i < s.faceBase.size(); ++i) {
+            const SkinVertex& v = primitive.vertices[s.faceFirst + i];
+            s.faceBase[i] = {v.position, v.normal};
+        }
+        s.faceNow = s.faceBase;
+        glGenVertexArrays(1, &s.faceVao);
+        glGenBuffers(1, &s.faceVbo);
+        glBindVertexArray(s.faceVao);
+        bindStatic(s.faceFirst); // still sourced from s.vbo
+        glBindBuffer(GL_ARRAY_BUFFER, s.faceVbo);
+        const auto faceStride = static_cast<GLsizei>(sizeof(Impl::FaceVertex));
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, faceStride,
+                              offset(offsetof(Impl::FaceVertex, position)));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, faceStride,
+                              offset(offsetof(Impl::FaceVertex, normal)));
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s.ebo);
+        uploadFace();
+    }
 
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -571,25 +576,84 @@ bool Renderer::uploadModel(const Model& model, std::string* error) {
 
     std::string textureError;
     const std::uint8_t white[4] = {255, 255, 255, 255};
-    // v1 lighting only consumes the baked base color; skipping the unused
-    // normal/metallic maps saves ~58 MB of shared GPU memory on this iGPU.
-    s.baseColorTexture = uploadTexture(model.baseColorTexture(), white,
-                                       s.anisotropyAvailable, s.maxAnisotropy,
-                                       &textureError);
-    if (!s.baseColorTexture) {
-        s.error = textureError.empty() ? "texture upload failed" : textureError;
-        if (error) {
-            *error = s.error;
+    for (const TextureData& source : model.baseColorTextures()) {
+        const GLuint texture = uploadTexture(source, white, s.anisotropyAvailable,
+                                             s.maxAnisotropy, &textureError);
+        if (!texture) {
+            s.error = textureError.empty() ? "texture upload failed" : textureError;
+            if (error) {
+                *error = s.error;
+            }
+            return false;
         }
-        return false;
+        s.baseColorTextures.push_back(texture);
     }
 
-    s.indexCount = static_cast<GLsizei>(primitive.indices.size());
+    s.subMeshes = model.subMeshes();
     s.modelUploaded = true;
     if (error) {
         error->clear();
     }
     return true;
+}
+
+void Renderer::releaseModel() {
+    Impl& s = *impl_;
+    for (const GLuint texture : s.baseColorTextures) {
+        glDeleteTextures(1, &texture);
+    }
+    s.baseColorTextures.clear();
+    // Deleting name 0 is a no-op in GL.
+    glDeleteVertexArrays(1, &s.vao);
+    glDeleteVertexArrays(1, &s.faceVao);
+    glDeleteBuffers(1, &s.vbo);
+    glDeleteBuffers(1, &s.ebo);
+    glDeleteBuffers(1, &s.faceVbo);
+    s.vao = s.faceVao = s.vbo = s.ebo = s.faceVbo = 0;
+    s.subMeshes.clear();
+    s.morphs.clear();
+    s.morphWeights.clear();
+    s.faceBase.clear();
+    s.faceNow.clear();
+    s.modelUploaded = false;
+}
+
+void Renderer::uploadFace() {
+    const Impl& s = *impl_;
+    glBindBuffer(GL_ARRAY_BUFFER, s.faceVbo);
+    // Respecifying the whole store orphans the old one instead of waiting for it.
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(s.faceNow.size() * sizeof(Impl::FaceVertex)),
+                 s.faceNow.data(), GL_STREAM_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void Renderer::setMorphWeights(const std::vector<float>& weights) {
+    Impl& s = *impl_;
+    if (!s.faceVbo || weights.size() != s.morphWeights.size()) {
+        return;
+    }
+    bool changed = false;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        changed = changed || std::abs(weights[i] - s.morphWeights[i]) > 0.002f;
+    }
+    if (!changed) {
+        return;
+    }
+    s.morphWeights = weights;
+    s.faceNow = s.faceBase;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const float w = weights[i];
+        if (std::abs(w) < 0.002f) {
+            continue;
+        }
+        for (const MorphDelta& delta : s.morphs[i].deltas) {
+            Impl::FaceVertex& v = s.faceNow[delta.vertex - s.faceFirst];
+            v.position += w * delta.position;
+            v.normal += w * delta.normal;
+        }
+    }
+    uploadFace();
 }
 
 bool Renderer::hasModel() const { return impl_->modelUploaded; }
@@ -651,11 +715,17 @@ void Renderer::drawCat(const std::vector<glm::mat4>& skinMatrices,
     glUniform3f(s.uCameraPos, camera.eye.x, camera.eye.y, camera.eye.z);
 
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, s.baseColorTexture);
     glUniform1i(s.uBaseColor, 0);
-
-    glBindVertexArray(s.vao);
-    glDrawElements(GL_TRIANGLES, s.indexCount, GL_UNSIGNED_INT, nullptr);
+    for (const SubMesh& sub : s.subMeshes) {
+        const bool face = sub.morphed && s.faceVao;
+        glBindTexture(GL_TEXTURE_2D,
+                      s.baseColorTextures[static_cast<std::size_t>(sub.texture)]);
+        glBindVertexArray(face ? s.faceVao : s.vao);
+        glDrawElementsBaseVertex(
+            GL_TRIANGLES, static_cast<GLsizei>(sub.indexCount), GL_UNSIGNED_INT,
+            reinterpret_cast<const void*>(sub.firstIndex * sizeof(std::uint32_t)),
+            face ? -static_cast<GLint>(s.faceFirst) : 0);
+    }
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glUseProgram(0);

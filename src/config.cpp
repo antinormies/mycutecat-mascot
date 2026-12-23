@@ -69,6 +69,19 @@ std::string Config::autostartPath() {
            "/autostart/catmascot.desktop";
 }
 
+std::string Config::gatewayKeyPath() {
+    return configDir() + "/gateway.key";
+}
+
+std::string Config::gatewayKey() {
+    std::string key = envOr("CATMASCOT_GATEWAY_KEY", "");
+    if (key.empty()) {
+        std::ifstream in(gatewayKeyPath());
+        std::getline(in, key);
+    }
+    return trim(key);
+}
+
 std::string Config::exePath() {
     std::error_code ec;
     fs::path p = fs::read_symlink("/proc/self/exe", ec);
@@ -119,6 +132,12 @@ bool Config::load(std::string* error) {
             alwaysOnTop = parseBool(value, alwaysOnTop);
         } else if (key == "clickable") {
             clickable = parseBool(value, clickable);
+        } else if (key == "chat") {
+            chatEnabled = parseBool(value, chatEnabled);
+        } else if (key == "chatter") {
+            chatterEnabled = parseBool(value, chatterEnabled);
+        } else if (key == "gateway_url" && !value.empty()) {
+            gatewayUrl = value;
         } else if (key == "model") {
             modelPath = value;
         }
@@ -160,7 +179,10 @@ bool Config::save(std::string* error) const {
             << "typing=" << (typingEnabled ? 1 : 0) << "\n"
             << "music=" << (musicEnabled ? 1 : 0) << "\n"
             << "always_on_top=" << (alwaysOnTop ? 1 : 0) << "\n"
-            << "clickable=" << (clickable ? 1 : 0) << "\n";
+            << "clickable=" << (clickable ? 1 : 0) << "\n"
+            << "chat=" << (chatEnabled ? 1 : 0) << "\n"
+            << "chatter=" << (chatterEnabled ? 1 : 0) << "\n"
+            << "gateway_url=" << gatewayUrl << "\n";
         if (!modelPath.empty()) {
             out << "model=" << modelPath << "\n";
         }

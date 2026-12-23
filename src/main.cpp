@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 
 #include <epoxy/gl.h>
@@ -16,25 +17,25 @@
 
 #include "anim.h"
 #include "audio.h"
+#include "chat.h"
 #include "config.h"
+#include "director.h"
 #include "ipc.h"
 #include "keys.h"
 #include "model.h"
 #include "overlay.h"
 #include "react.h"
 #include "render.h"
+#include "reply.h"
+#include "view.h"
 
 namespace {
 
-// Physical size of the overlay on a 2x display, and the clickable region
-// (logical pixels) around the cat's lower body.
-constexpr int kPhysicalWidth = 360;
-constexpr int kPhysicalHeight = 620;
-constexpr int kInputWidthLogical = 150;
-constexpr int kInputHeightLogical = 300;
-constexpr float kWorldHalfWidth = 0.70f;
-constexpr float kMinZoom = 0.75f;
-constexpr float kMaxZoom = 1.25f;
+using cm::kMaxZoom;
+using cm::kMinZoom;
+
+constexpr double kDoubleClick = 0.45; // seconds
+constexpr float kPetSpeed = 0.6f;     // head strokes, in head widths per second
 
 struct CliOptions {
     bool background = false;
@@ -51,6 +52,8 @@ struct App {
     cm::Renderer renderer;
     cm::Animator animator;
     cm::Overlay overlay;
+    cm::Director director{animator, overlay, config};
+    std::unique_ptr<cm::ChatBox> chat;
     cm::KeyListener keys;
     cm::AudioMonitor audio;
     cm::Reactor reactor;
@@ -65,12 +68,15 @@ struct App {
     GtkWidget* pauseItem = nullptr;
     GtkWidget* typingItem = nullptr;
     GtkWidget* musicItem = nullptr;
+    GtkWidget* chatItem = nullptr;
+    GtkWidget* chatterItem = nullptr;
+    GtkWidget* statusItem = nullptr;
     GtkWidget* autostartItem = nullptr;
     GtkWidget* onTopItem = nullptr;
     GtkWidget* sizeItems[3] = {nullptr, nullptr, nullptr};
 
-    int logicalWidth = kPhysicalWidth / 2;
-    int logicalHeight = kPhysicalHeight / 2;
+    int logicalWidth = cm::kWindowWidth / 2;
+    int logicalHeight = cm::kWindowHeight / 2;
 
     bool debug = false;
     bool paused = false;
@@ -90,14 +96,24 @@ struct App {
     bool dragMoved = false;
     double dragPressRootX = 0.0;
     int dragWindowX = 0;
-    int clickCount = 0;
+    double lastClick = -1.0;
+
+    // Where she stands: the drag position, plus how far she has walked off.
+    float walkedPx = 0.0f; // physical pixels
+    double homeAt = 0.0;   // when to walk back, 0 = at home
+
+    // Stroking her head with the mouse, without clicking, is petting.
+    float stroke = 0.0f;
+    double lastStroke = -1.0;
+    glm::vec2 lastHover{0.0f};
+    glm::vec2 headPx{0.0f};
+    bool shapeAsleep = false;
 
     guint tickId = 0;
     guint firstBubbleSource = 0;
     guint typingWarnSource = 0;
     guint configSaveId = 0;
 
-    float jumpWide = 1.0f;
     double lastTick = 0.0;
     double lastDraw = 0.0;
     double lastNote = 0.0;
@@ -148,7 +164,7 @@ bool startsWith(const std::string& text, const char* prefix) {
 
 const char* modeName(cm::MascotMode mode) {
     switch (mode) {
-    case cm::MascotMode::Sit: return "idle";
+    case cm::MascotMode::Idle: return "idle";
     case cm::MascotMode::Typing: return "typing";
     case cm::MascotMode::Dance: return "dance";
     case cm::MascotMode::Sing: return "sing";
@@ -156,8 +172,14 @@ const char* modeName(cm::MascotMode mode) {
     case cm::MascotMode::Walk: return "walk";
     case cm::MascotMode::Run: return "run";
     case cm::MascotMode::Jump: return "jump";
+    case cm::MascotMode::Act: return "act";
+    case cm::MascotMode::Listen: return "listen";
+    case cm::MascotMode::Think: return "think";
+    case cm::MascotMode::Talk: return "talk";
+    case cm::MascotMode::Petted: return "petted";
+    case cm::MascotMode::Held: return "held";
     }
-    return "sit";
+    return "idle";
 }
 
 float bubbleHoldFor(const std::string& text) {
@@ -240,8 +262,13 @@ void applyInputShape(App& app) {
             width = app.logicalWidth;
             height = app.logicalHeight;
         }
-        const int shapeWidth = std::min(kInputWidthLogical, width);
-        const int shapeHeight = std::min(kInputHeightLogical, height);
+        // Lying down she is wide and low; standing, narrow and tall.
+        const float metre = cm::pixelsPerMetre(app.config.zoom) / 2.0f;
+        const bool asleep = app.shapeAsleep;
+        const int shapeWidth =
+            std::min(static_cast<int>(metre * (asleep ? 1.5f : 0.80f)), width);
+        const int shapeHeight =
+            std::min(static_cast<int>(metre * (asleep ? 0.60f : 1.78f)), height);
         cairo_rectangle_int_t rect{};
         rect.x = (width - shapeWidth) / 2;
         rect.y = height - shapeHeight;
@@ -268,10 +295,24 @@ void placeWindow(App& app) {
         height = app.logicalHeight;
     }
     int x = work.x + static_cast<int>(std::lround(work.width * app.config.xFrac -
-                                                  width * 0.5));
+                                                  width * 0.5 + app.walkedPx / 2.0f));
     x = std::clamp(x, work.x, std::max(work.x, work.x + work.width - width));
     const int y = work.y + work.height - height;
     gtk_window_move(GTK_WINDOW(app.window), x, y);
+}
+
+void openChat(App& app, guint32 eventTime) {
+    if (!app.chat || !app.window || app.hidden) {
+        return;
+    }
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    gtk_window_get_position(GTK_WINDOW(app.window), &x, &y);
+    gtk_window_get_size(GTK_WINDOW(app.window), &width, &height);
+    // Over her knees: near her, but clear of her face and the bubble.
+    app.chat->open(x + width / 2, y + height - 12, eventTime);
 }
 
 void persistXFrac(App& app) {
@@ -289,6 +330,8 @@ void persistXFrac(App& app) {
         width = app.logicalWidth;
     }
     if (work.width > 0) {
+        app.walkedPx = 0.0f; // dropping her somewhere makes that her home
+        app.homeAt = 0.0;
         const float centre = static_cast<float>(x) + width * 0.5f;
         app.config.xFrac = std::clamp((centre - static_cast<float>(work.x)) /
                                           static_cast<float>(work.width),
@@ -299,6 +342,7 @@ void persistXFrac(App& app) {
 
 void setZoom(App& app, float zoom) {
     app.config.zoom = std::clamp(zoom, kMinZoom, kMaxZoom);
+    applyInputShape(app);
     scheduleConfigSave(app);
     if (app.area) {
         gtk_gl_area_queue_render(GTK_GL_AREA(app.area));
@@ -453,6 +497,30 @@ void onMenuMusic(GtkCheckMenuItem* item, gpointer data) {
     updateMenuState(app);
 }
 
+void onMenuTalk(GtkMenuItem*, gpointer data) {
+    openChat(*static_cast<App*>(data), gtk_get_current_event_time());
+}
+
+void onMenuChat(GtkCheckMenuItem* item, gpointer data) {
+    App& app = *static_cast<App*>(data);
+    if (app.updatingMenu) {
+        return;
+    }
+    app.config.chatEnabled = gtk_check_menu_item_get_active(item) != FALSE;
+    app.director.applyConfig();
+    saveConfig(app);
+    updateMenuState(app);
+}
+
+void onMenuChatter(GtkCheckMenuItem* item, gpointer data) {
+    App& app = *static_cast<App*>(data);
+    if (app.updatingMenu) {
+        return;
+    }
+    app.config.chatterEnabled = gtk_check_menu_item_get_active(item) != FALSE;
+    saveConfig(app);
+}
+
 void onMenuAutostart(GtkCheckMenuItem* item, gpointer data) {
     App& app = *static_cast<App*>(data);
     if (app.updatingMenu) {
@@ -524,6 +592,18 @@ void updateMenuState(App& app) {
         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(app.musicItem),
                                        app.config.musicEnabled);
     }
+    if (app.chatItem) {
+        gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(app.chatItem), app.config.chatEnabled);
+    }
+    if (app.chatterItem) {
+        gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(app.chatterItem),
+                                       app.config.chatterEnabled);
+        gtk_widget_set_sensitive(app.chatterItem, app.config.chatEnabled);
+    }
+    if (app.statusItem) {
+        const std::string label = "Chat: " + app.director.status();
+        gtk_menu_item_set_label(GTK_MENU_ITEM(app.statusItem), label.c_str());
+    }
     if (app.autostartItem) {
         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(app.autostartItem),
                                        app.config.autostartEnabled());
@@ -554,6 +634,10 @@ void updateMenuState(App& app) {
 GtkWidget* makeMenu(App& app) {
     GtkWidget* menu = gtk_menu_new();
 
+    GtkWidget* talkItem = gtk_menu_item_new_with_label("Talk to her\u2026");
+    g_signal_connect(talkItem, "activate", G_CALLBACK(onMenuTalk), &app);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), talkItem);
+
     app.pauseItem = gtk_menu_item_new_with_label("Pause");
     g_signal_connect(app.pauseItem, "activate", G_CALLBACK(onMenuPause), &app);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), app.pauseItem);
@@ -567,6 +651,20 @@ GtkWidget* makeMenu(App& app) {
     app.musicItem = gtk_check_menu_item_new_with_label("Music reactions");
     g_signal_connect(app.musicItem, "toggled", G_CALLBACK(onMenuMusic), &app);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), app.musicItem);
+
+    app.chatItem = gtk_check_menu_item_new_with_label("Chat through the gateway");
+    g_signal_connect(app.chatItem, "toggled", G_CALLBACK(onMenuChat), &app);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), app.chatItem);
+
+    app.chatterItem = gtk_check_menu_item_new_with_label("Let her start talking");
+    g_signal_connect(app.chatterItem, "toggled", G_CALLBACK(onMenuChatter), &app);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), app.chatterItem);
+
+    app.statusItem = gtk_menu_item_new_with_label("Chat: off");
+    gtk_widget_set_sensitive(app.statusItem, FALSE);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), app.statusItem);
+
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
 
     app.autostartItem = gtk_check_menu_item_new_with_label("Start at login");
     g_signal_connect(app.autostartItem, "toggled", G_CALLBACK(onMenuAutostart), &app);
@@ -640,36 +738,53 @@ gboolean onButtonRelease(GtkWidget*, GdkEventButton* event, gpointer data) {
     }
     app.dragging = false;
     if (app.dragMoved) {
+        app.director.setHeld(false, nowSeconds());
         persistXFrac(app);
         return TRUE;
     }
     // A plain click: always answer visibly. Touching a paused mascot resumes
-    // her; clearing the overlay ensures a startup notice does not swallow the
-    // quip.
-    static const char* kQuips[] = {"mrrp!", "purr~", "hiya!", "hehe"};
+    // her; a double click opens the chat box.
     const double now = nowSeconds();
     if (app.paused) {
         app.paused = false;
         updateMenuState(app);
     }
-    app.overlay.clear();
-    app.animator.command(cm::AnimCommand::Happy, now);
-    app.overlay.say(kQuips[static_cast<std::size_t>(app.clickCount) %
-                           (sizeof(kQuips) / sizeof(kQuips[0]))],
-                    now, 2.5f);
-    app.overlay.emit(cm::OverlayGlyph::Heart, now, 1);
-    ++app.clickCount;
+    if (now - app.lastClick < kDoubleClick) {
+        app.lastClick = -1.0;
+        openChat(app, event->time);
+        return TRUE;
+    }
+    app.lastClick = now;
+    app.director.poke(now);
     return TRUE;
+}
+
+// Hovering strokes over her head add up; a still or passing pointer does not.
+void trackStroke(App& app, float x, float y) {
+    const double now = nowSeconds();
+    const float head = 0.42f * cm::pixelsPerMetre(app.config.zoom); // physical px
+    const glm::vec2 at(x * 2.0f, y * 2.0f);
+    const bool onHead = std::abs(at.x - app.headPx.x) < head * 0.62f &&
+                        at.y > app.headPx.y - head * 0.15f && at.y < app.headPx.y + head * 1.0f;
+    if (onHead && now - app.lastStroke < 0.25) {
+        app.stroke += std::min(glm::distance(at, app.lastHover) / head, 0.4f);
+    }
+    if (onHead) {
+        app.lastStroke = now;
+    }
+    app.lastHover = at;
 }
 
 gboolean onMotion(GtkWidget*, GdkEventMotion* event, gpointer data) {
     App& app = *static_cast<App*>(data);
     if (!app.dragging || !app.window) {
+        trackStroke(app, static_cast<float>(event->x), static_cast<float>(event->y));
         return FALSE;
     }
     const double dx = event->x_root - app.dragPressRootX;
     if (!app.dragMoved && std::abs(dx) > 3.0) {
         app.dragMoved = true;
+        app.director.setHeld(true, nowSeconds());
     }
     if (!app.dragMoved) {
         return TRUE;
@@ -805,46 +920,6 @@ void onAreaUnrealize(GtkGLArea* area, gpointer data) {
     app.glReady = false;
 }
 
-cm::CameraSettings makeCamera(float zoom, float wide = 1.0f) {
-    cm::CameraSettings camera;
-    // Slight 3/4 view: the seated knee bend reads, and the silhouette is more
-    // flattering than a dead-on front view.
-    const glm::vec3 target(0.0f, 1.12f, 0.0f);
-    const glm::vec3 baseEye(1.30f, 1.27f, 3.98f);
-    const glm::vec3 dir = glm::normalize(baseEye - target);
-    const float baseDistance = glm::length(baseEye - target);
-    const float fov = 32.0f;
-    const float baseHalf = baseDistance * std::tan(glm::radians(fov * 0.5f));
-    const float baseBottom = 0.0f; // feet grounded on the screen edge
-
-    const float effective = std::clamp(zoom, kMinZoom, kMaxZoom) * std::max(0.5f, wide);
-    const float distance = baseDistance / effective;
-    const float halfHeight = baseHalf / effective;
-    // Keep the bottom of the view on the screen edge while zooming, otherwise
-    // zooming out lifts the mascot into the air.
-    camera.target = glm::vec3(0.0f, baseBottom + halfHeight, 0.0f);
-    camera.eye = camera.target + dir * distance;
-    camera.up = glm::vec3(0.0f, 1.0f, 0.0f);
-    camera.fovYDegrees = fov;
-    return camera;
-}
-
-glm::vec2 projectToPixels(const glm::vec3& world, const cm::CameraSettings& camera,
-                          int fbWidth, int fbHeight) {
-    const float aspect = static_cast<float>(fbWidth) / static_cast<float>(fbHeight);
-    const glm::mat4 projection = glm::perspective(glm::radians(camera.fovYDegrees), aspect,
-                                                  camera.nearZ, camera.farZ);
-    const glm::mat4 view = glm::lookAt(camera.eye, camera.target, camera.up);
-    const glm::vec4 clip = projection * view * glm::vec4(world, 1.0f);
-    if (clip.w <= 1.0e-4f) {
-        return glm::vec2(fbWidth * 0.5f, fbHeight * 0.5f);
-    }
-    const float ndcX = clip.x / clip.w;
-    const float ndcY = clip.y / clip.w;
-    return glm::vec2((ndcX * 0.5f + 0.5f) * static_cast<float>(fbWidth),
-                     (0.5f - ndcY * 0.5f) * static_cast<float>(fbHeight));
-}
-
 gboolean onRender(GtkGLArea* area, GdkGLContext*, gpointer data) {
     App& app = *static_cast<App*>(data);
     if (!app.glReady || gtk_gl_area_get_error(area)) {
@@ -859,16 +934,16 @@ gboolean onRender(GtkGLArea* area, GdkGLContext*, gpointer data) {
         return TRUE;
     }
 
-    const cm::CameraSettings camera = makeCamera(app.config.zoom, app.jumpWide);
+    const cm::CameraSettings camera = cm::makeCamera(app.config.zoom);
     app.renderer.setViewport(fbWidth, fbHeight);
     app.renderer.beginFrame(true);
-    app.renderer.drawShadow(glm::vec3(app.animator.modelX(), 0.001f, 0.0f), 0.28f, 0.20f,
+    app.renderer.drawShadow(glm::vec3(0.0f, 0.001f, 0.0f), 0.28f, 0.20f,
                             camera, 0.35f);
+    app.renderer.setMorphWeights(app.animator.faceWeights());
     app.renderer.drawCat(app.animator.skinMatrices(), app.animator.modelMatrix(), camera);
 
-    const glm::vec2 headPx =
-        projectToPixels(app.animator.headWorld(), camera, fbWidth, fbHeight);
-    app.overlay.draw(fbWidth, fbHeight, static_cast<float>(scale), headPx);
+    app.headPx = cm::projectToPixels(app.animator.headWorld(), camera, fbWidth, fbHeight);
+    app.overlay.draw(fbWidth, fbHeight, static_cast<float>(scale), app.headPx);
     ++app.renderedFrames;
     return TRUE;
 }
@@ -878,6 +953,9 @@ gboolean onRender(GtkGLArea* area, GdkGLContext*, gpointer data) {
 // ---------------------------------------------------------------------------
 
 void applyReaction(App& app, const cm::Reaction& reaction, double now) {
+    if (app.director.conversing()) {
+        return; // do not talk over herself
+    }
     if (!reaction.text.empty()) {
         app.overlay.say(reaction.text, now, reaction.holdSeconds);
     }
@@ -898,6 +976,57 @@ void applyReaction(App& app, const cm::Reaction& reaction, double now) {
     }
     if (hasCommand) {
         app.animator.command(command, now);
+    }
+}
+
+// Walks with the window, and strolls back home after a while.
+void updateWalk(App& app, double now) {
+    const float travel = app.animator.travel();
+    if (travel != 0.0f && app.window) {
+        app.walkedPx += travel * cm::pixelsPerMetre(app.config.zoom);
+        const GdkRectangle work = primaryWorkArea();
+        const float home = app.config.xFrac * static_cast<float>(work.width) * 2.0f;
+        const float edge = static_cast<float>(cm::kWindowWidth) * 0.5f;
+        const float low = edge - home;
+        const float high = static_cast<float>(work.width) * 2.0f - edge - home;
+        const bool blocked = app.walkedPx <= low || app.walkedPx >= high;
+        app.walkedPx = std::clamp(app.walkedPx, std::min(low, 0.0f), std::max(high, 0.0f));
+        const bool arrived = app.homeAt < 0.0 && std::abs(app.walkedPx) < 4.0f;
+        placeWindow(app);
+        if (blocked || arrived) {
+            app.animator.act("idle", now);
+        }
+        if (arrived) {
+            app.walkedPx = 0.0f;
+            app.homeAt = 0.0;
+        } else if (app.homeAt >= 0.0) {
+            app.homeAt = now + 25.0;
+        }
+        return;
+    }
+    if (app.homeAt < 0.0 && !app.animator.busy()) {
+        app.homeAt = now + 25.0; // interrupted on the way: try again later
+    }
+    const bool free = app.animator.mode() == cm::MascotMode::Idle && !app.director.conversing() &&
+                      !app.dragging;
+    if (app.homeAt > 0.0 && now > app.homeAt && free) {
+        const float metres = std::abs(app.walkedPx) / cm::pixelsPerMetre(app.config.zoom);
+        app.homeAt = -1.0; // on the way
+        app.animator.walk(app.walkedPx > 0.0f ? -1.0f : 1.0f, false, now, metres / 0.34 + 1.0);
+    }
+}
+
+void updateTouch(App& app, double now, double dt) {
+    app.stroke = std::max(0.0f, app.stroke - static_cast<float>(dt) * kPetSpeed);
+    app.stroke = std::min(app.stroke, 2.0f);
+    const bool petted = app.animator.mode() == cm::MascotMode::Petted;
+    const bool hovering = now - app.lastStroke < 0.7;
+    app.director.setPetting(!app.dragging && hovering && app.stroke > (petted ? 0.05f : 0.9f), now);
+
+    const bool asleep = app.animator.mode() == cm::MascotMode::Sleep;
+    if (asleep != app.shapeAsleep) {
+        app.shapeAsleep = asleep;
+        applyInputShape(app);
     }
 }
 
@@ -930,13 +1059,12 @@ void updateFrame(App& app, double now, double dt) {
     inputs.now = now;
     inputs.dt = static_cast<float>(dt);
     inputs.typing = typingActive;
-    inputs.typingSpeed = typingOn ? app.reactor.typingSpeed() : 0.0f;
-    inputs.burst = typingOn ? app.reactor.burstLevel() : 0.0f;
     inputs.music = musicOn && app.audioStatus.music;
     inputs.level = musicOn ? app.audioStatus.level : 0.0f;
     inputs.beatPulse = musicOn ? app.audioStatus.beatPulse : 0.0f;
     inputs.bpm = app.audioStatus.bpm;
-    inputs.worldHalfWidth = kWorldHalfWidth;
+    inputs.bass = musicOn ? app.audioStatus.bass : 0.0f;
+    inputs.brightness = app.audioStatus.brightness;
     inputs.paused = app.paused;
 
     // The head tracks the mouse; sample it at 10 Hz (XQueryPointer is a
@@ -958,14 +1086,14 @@ void updateFrame(App& app, double now, double dt) {
                 const int height = gtk_widget_get_allocated_height(app.window);
                 if (width > 0 && height > 0) {
                     app.pointerValid = true;
-                    app.pointerNdc.x =
-                        std::clamp(2.0f * static_cast<float>(pointerX - windowX) /
-                                           static_cast<float>(width) - 1.0f,
-                                   -1.5f, 1.5f);
-                    app.pointerNdc.y =
-                        std::clamp(1.0f - 2.0f * static_cast<float>(pointerY - windowY) /
-                                              static_cast<float>(height),
-                                   -1.5f, 1.5f);
+                    // Relative to her face, about one body height = full turn.
+                    const float reach = static_cast<float>(height) * 0.75f;
+                    const float faceY = (app.headPx.y + 60.0f) / 2.0f;
+                    app.pointerNdc.x = std::clamp(
+                        (static_cast<float>(pointerX - windowX) - width * 0.5f) / reach, -1.6f,
+                        1.6f);
+                    app.pointerNdc.y = std::clamp(
+                        (faceY - static_cast<float>(pointerY - windowY)) / reach, -1.6f, 1.6f);
                 }
             }
         }
@@ -973,24 +1101,26 @@ void updateFrame(App& app, double now, double dt) {
     inputs.pointerValid = app.pointerValid;
     inputs.pointerNdc = app.pointerNdc;
 
+    if (!app.paused) {
+        app.director.update(now, app.audioStatus, musicOn);
+        updateTouch(app, now, dt);
+    }
     app.animator.update(inputs);
-
-    // The Power Spin Jump flips the body horizontally; widen the camera while
-    // it plays so the head and feet stay inside the portrait window.
-    const float wantWide =
-        app.animator.mode() == cm::MascotMode::Jump ? 0.68f : 1.0f;
-    const float wideK = 1.0f - std::exp(-static_cast<float>(dt) / 0.16f);
-    app.jumpWide += (wantWide - app.jumpWide) * wideK;
+    if (!app.paused) {
+        updateWalk(app, now);
+    }
 
     app.overlay.update(now);
 
-    // Floating notes every other beat while music plays.
+    // Floating notes on the beat while music plays.
     if (!app.paused && inputs.music) {
         const std::uint64_t beats = app.audioStatus.beats;
         if (beats != app.lastBeats) {
-            if (beats > app.lastBeats && beats % 2 == 0 &&
+            // Loud music throws a note on every beat, sometimes two.
+            const bool loud = app.audioStatus.level > 0.72f;
+            if (beats > app.lastBeats && (loud || beats % 2 == 0) &&
                 now - app.lastNote > 0.3) {
-                app.overlay.emit(cm::OverlayGlyph::Note, now, 1);
+                app.overlay.emit(cm::OverlayGlyph::Note, now, loud && beats % 4 == 0 ? 2 : 1);
                 app.lastNote = now;
             }
             app.lastBeats = beats;
@@ -1013,11 +1143,12 @@ void updateFrame(App& app, double now, double dt) {
         app.lastDebug = now;
         std::fprintf(stderr,
                      "catmascot: mode=%s paused=%d typing=%d music=%d level=%.2f "
-                     "bpm=%.0f beats=%llu keys=%llu fps=%.1f tick=%.1f type=%d bub=%d\n"
+                     "bright=%.2f bpm=%.0f beats=%llu keys=%llu fps=%.1f tick=%.1f type=%d bub=%d\n"
                      "catmascot:   %s\n",
                      modeName(app.animator.mode()), app.paused ? 1 : 0,
                      inputs.typing ? 1 : 0, inputs.music ? 1 : 0,
-                     static_cast<double>(inputs.level), static_cast<double>(inputs.bpm),
+                     static_cast<double>(inputs.level), static_cast<double>(inputs.brightness),
+                     static_cast<double>(inputs.bpm),
                      static_cast<unsigned long long>(app.audioStatus.beats),
                      static_cast<unsigned long long>(app.keyCount),
                      elapsed > 0.0 ? static_cast<double>(frames) / elapsed : 0.0,
@@ -1047,13 +1178,11 @@ gboolean onTick(GtkWidget*, GdkFrameClock*, gpointer data) {
 
     updateFrame(app, now, dt);
 
+    // 60 fps while something is going on, 30 fps for quiet breathing.
     const cm::MascotMode mode = app.animator.mode();
-    const bool active = mode == cm::MascotMode::Typing || mode == cm::MascotMode::Dance ||
-                        mode == cm::MascotMode::Sing || mode == cm::MascotMode::Walk ||
-                        mode == cm::MascotMode::Run || mode == cm::MascotMode::Jump;
-    const bool fast = !app.paused &&
-                      (active || app.reactor.typingActive(now) ||
-                       app.overlay.bubbleActive());
+    const bool fast = !app.paused && ((mode != cm::MascotMode::Idle &&
+                                       mode != cm::MascotMode::Sleep) ||
+                                      app.dragging || app.overlay.bubbleActive());
     const double interval = fast ? 1.0 / 60.0 : 1.0 / 30.0;
     if (app.lastDraw == 0.0 || now - app.lastDraw >= interval - 0.004) {
         gtk_gl_area_queue_render(GTK_GL_AREA(app.area));
@@ -1076,12 +1205,15 @@ gboolean onFirstBubble(gpointer data) {
 std::string statusLine(App& app) {
     char buffer[256];
     std::snprintf(buffer, sizeof(buffer),
-                  "status mode=%s paused=%d typing=%s music=%s zoom=%.2f keys=%llu heard=%d",
-                  modeName(app.animator.mode()), app.paused ? 1 : 0, app.config.typingEnabled ? "on" : "off",
+                  "status mode=%s emotion=%s paused=%d typing=%s music=%s zoom=%.2f keys=%llu "
+                  "heard=%d chat=%s",
+                  modeName(app.animator.mode()), app.animator.emotion().c_str(),
+                  app.paused ? 1 : 0, app.config.typingEnabled ? "on" : "off",
                   app.config.musicEnabled ? "on" : "off",
                   static_cast<double>(app.config.zoom),
                   static_cast<unsigned long long>(app.keyCount),
-                  (app.config.musicEnabled && app.audioStatus.music) ? 1 : 0);
+                  (app.config.musicEnabled && app.audioStatus.music) ? 1 : 0,
+                  app.director.status().c_str());
     return buffer;
 }
 
@@ -1126,9 +1258,29 @@ std::string handleCommand(App& app, const std::string& raw) {
         return statusLine(app);
     }
     if (word == "poke") {
-        app.animator.command(cm::AnimCommand::Happy, now);
-        app.overlay.say("mrrp!", now, 2.5f);
+        app.director.poke(now);
         return "ok";
+    }
+    if (word == "ask") {
+        if (rest.empty()) {
+            return "err empty-text";
+        }
+        app.director.ask(rest, now);
+        return "ok";
+    }
+    if (word == "chat") {
+        openChat(app, GDK_CURRENT_TIME);
+        return "ok";
+    }
+    if (word == "act") {
+        const std::string action = cm::resolveAction(rest);
+        return !action.empty() && app.animator.act(action, now) ? "ok" : "err unknown-action";
+    }
+    if (word == "emotion") {
+        const std::string emotion = cm::resolveEmotion(rest);
+        return !emotion.empty() && app.animator.setEmotion(emotion, now, 8.0)
+                   ? "ok"
+                   : "err unknown-emotion";
     }
     if (word == "dance") {
         app.animator.command(cm::AnimCommand::Dance, now);
@@ -1187,6 +1339,8 @@ void shutdownApp(App& app) {
 
     // Stop the producers before the GL context goes away.
     app.ipc.stop();
+    app.director.stop();
+    app.chat.reset();
     app.keys.stop();
     app.audio.stop();
 
@@ -1213,6 +1367,10 @@ void printUsage(FILE* out) {
                  "usage: catmascot [option]\n"
                  "  (no option)     show the cat / poke a running instance\n"
                  "  --background    start from autostart without poking\n"
+                 "  --chat          open the box for talking to her\n"
+                 "  --ask <text>    talk to her; she answers in a bubble\n"
+                 "  --act <name>    perform an action (wave, laugh, heart, bow, ...)\n"
+                 "  --emotion <n>   show an emotion (happy, sad, shy, smug, ...)\n"
                  "  --say <text>    show a speech bubble\n"
                  "  --dance --sing --jump --walk --run --sleep --wake\n"
                  "  --pause --resume --toggle --status --quit\n"
@@ -1253,7 +1411,9 @@ bool parseCli(int argc, char** argv, CliOptions* options) {
             options->command = "walk";
         } else if (arg == "--run") {
             options->command = "run";
-        } else if (arg == "--say") {
+        } else if (arg == "--chat") {
+            options->command = "chat";
+        } else if (arg == "--say" || arg == "--ask" || arg == "--act" || arg == "--emotion") {
             std::string text;
             for (int j = i + 1; j < argc; ++j) {
                 if (!text.empty()) {
@@ -1263,10 +1423,10 @@ bool parseCli(int argc, char** argv, CliOptions* options) {
             }
             i = argc;
             if (text.empty()) {
-                std::fprintf(stderr, "catmascot: --say needs a text argument\n");
+                std::fprintf(stderr, "catmascot: %s needs an argument\n", arg.c_str());
                 return false;
             }
-            options->command = "say " + text;
+            options->command = arg.substr(2) + " " + text;
         } else {
             std::fprintf(stderr, "catmascot: unknown option '%s'\n", arg.c_str());
             return false;
@@ -1287,8 +1447,8 @@ bool setupWindow(App& app) {
         monitor = gdk_display_get_monitor(display, 0);
     }
     const int scale = monitor ? std::max(1, gdk_monitor_get_scale_factor(monitor)) : 2;
-    app.logicalWidth = std::max(1, kPhysicalWidth / scale);
-    app.logicalHeight = std::max(1, kPhysicalHeight / scale);
+    app.logicalWidth = std::max(1, cm::kWindowWidth / scale);
+    app.logicalHeight = std::max(1, cm::kWindowHeight / scale);
 
     app.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(app.window), "CatMascot");
@@ -1458,6 +1618,11 @@ int main(int argc, char** argv) {
         }
         std::fprintf(stderr, "catmascot: IPC disabled: %s\n", error.c_str());
     }
+
+    app.chat = std::make_unique<cm::ChatBox>(
+        [&app](const std::string& text) { app.director.ask(text, nowSeconds()); },
+        [&app](bool composing) { app.director.setComposing(composing); });
+    app.director.applyConfig();
 
     placeWindow(app);
     gtk_widget_show_all(app.window);

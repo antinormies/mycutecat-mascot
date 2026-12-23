@@ -2,3 +2,10 @@ build/
 *.o
 *.png
 .team/reports/
+tools/model/*.glb
+tools/model/*.npz
+__pycache__/
+tools/model/*.jpg
+build-anim/
+build-overlay/
+!packaging/icons/*.png

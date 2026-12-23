@@ -197,9 +197,11 @@ struct Model::Impl {
     int meshNode = -1;
     std::vector<Clip> clips;
     Primitive primitive;
-    TextureData baseColor;
-    TextureData normal;
-    TextureData metallicRoughness;
+    std::vector<SubMesh> subMeshes;
+    std::vector<TextureData> baseColors;
+    std::vector<MorphTarget> morphs;
+    std::uint32_t morphFirst = 0;
+    std::uint32_t morphCount = 0;
     glm::vec3 boundsMin{0.0f};
     glm::vec3 boundsMax{0.0f};
 };
@@ -289,6 +291,122 @@ void buildNodes(const cgltf_data* data, std::vector<Node>& nodes,
                      });
 }
 
+bool appendPrimitive(const cgltf_primitive& prim, std::size_t jointCount, Primitive& out,
+                     SubMesh& sub, std::string* message) {
+    auto fail = [message](const char* text) {
+        *message = text;
+        return false;
+    };
+    if (prim.type != cgltf_primitive_type_triangles) {
+        return fail("primitive is not GL_TRIANGLES");
+    }
+    const cgltf_accessor* aPos = cgltf_find_accessor(&prim, cgltf_attribute_type_position, 0);
+    const cgltf_accessor* aNormal = cgltf_find_accessor(&prim, cgltf_attribute_type_normal, 0);
+    const cgltf_accessor* aUv = cgltf_find_accessor(&prim, cgltf_attribute_type_texcoord, 0);
+    const cgltf_accessor* aJoints = cgltf_find_accessor(&prim, cgltf_attribute_type_joints, 0);
+    const cgltf_accessor* aWeights = cgltf_find_accessor(&prim, cgltf_attribute_type_weights, 0);
+    if (!aPos || !aJoints || !aWeights) {
+        return fail("primitive needs POSITION, JOINTS_0 and WEIGHTS_0");
+    }
+
+    const auto base = static_cast<std::uint32_t>(out.vertices.size());
+    const auto count = static_cast<std::size_t>(aPos->count);
+    out.vertices.resize(base + count);
+    for (std::size_t i = 0; i < count; ++i) {
+        SkinVertex& v = out.vertices[base + i];
+        cgltf_float tmp[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (!cgltf_accessor_read_float(aPos, i, tmp, 3)) {
+            return fail("failed to read POSITION");
+        }
+        v.position = glm::vec3(tmp[0], tmp[1], tmp[2]);
+        if (aNormal && cgltf_accessor_read_float(aNormal, i, tmp, 3)) {
+            const glm::vec3 n(tmp[0], tmp[1], tmp[2]);
+            if (glm::length(n) > 1e-8f) {
+                v.normal = glm::normalize(n);
+            }
+        }
+        if (aUv && cgltf_accessor_read_float(aUv, i, tmp, 2)) {
+            v.uv = glm::vec2(tmp[0], tmp[1]);
+        }
+
+        cgltf_uint joints[4] = {0u, 0u, 0u, 0u};
+        cgltf_float weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        cgltf_accessor_read_uint(aJoints, i, joints, 4);
+        cgltf_accessor_read_float(aWeights, i, weights, 4);
+        float sum = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            if (joints[k] >= jointCount || !std::isfinite(weights[k])) {
+                joints[k] = 0u;
+                weights[k] = 0.0f;
+            }
+            sum += weights[k];
+        }
+        if (sum < 1e-6f) {
+            weights[0] = sum = 1.0f;
+            joints[0] = 0u;
+        }
+        v.joints = glm::uvec4(joints[0], joints[1], joints[2], joints[3]);
+        v.weights = glm::vec4(weights[0], weights[1], weights[2], weights[3]) / sum;
+    }
+
+    const std::size_t indexCount = prim.indices ? prim.indices->count : count;
+    sub.firstIndex = static_cast<std::uint32_t>(out.indices.size());
+    sub.indexCount = static_cast<std::uint32_t>(indexCount);
+    out.indices.reserve(out.indices.size() + indexCount);
+    for (std::size_t i = 0; i < indexCount; ++i) {
+        const std::size_t index = prim.indices ? cgltf_accessor_read_index(prim.indices, i) : i;
+        if (index >= count) {
+            return fail("index out of range");
+        }
+        out.indices.push_back(base + static_cast<std::uint32_t>(index));
+    }
+    return true;
+}
+
+bool readMorphs(const cgltf_mesh& mesh, const cgltf_primitive& prim, std::size_t firstVertex,
+                std::vector<MorphTarget>& out, std::string* message) {
+    std::vector<cgltf_float> positions;
+    std::vector<cgltf_float> normals;
+    for (cgltf_size t = 0; t < prim.targets_count; ++t) {
+        const cgltf_morph_target& source = prim.targets[t];
+        const cgltf_accessor* aPos = nullptr;
+        const cgltf_accessor* aNormal = nullptr;
+        for (cgltf_size a = 0; a < source.attributes_count; ++a) {
+            const cgltf_attribute& attribute = source.attributes[a];
+            if (attribute.type == cgltf_attribute_type_position) aPos = attribute.data;
+            if (attribute.type == cgltf_attribute_type_normal) aNormal = attribute.data;
+        }
+        const std::size_t count = aPos ? aPos->count : 0;
+        // unpack (unlike read_float) resolves sparse accessors.
+        positions.assign(count * 3, 0.0f);
+        normals.assign(count * 3, 0.0f);
+        if (!aPos ||
+            cgltf_accessor_unpack_floats(aPos, positions.data(), positions.size()) !=
+                positions.size()) {
+            *message = "unreadable morph target " + std::to_string(t);
+            return false;
+        }
+        if (aNormal && aNormal->count == count) {
+            cgltf_accessor_unpack_floats(aNormal, normals.data(), normals.size());
+        }
+        MorphTarget target;
+        target.name = t < mesh.target_names_count ? safeName(mesh.target_names[t])
+                                                  : "morph_" + std::to_string(t);
+        for (std::size_t v = 0; v < count; ++v) {
+            MorphDelta delta;
+            delta.position = glm::vec3(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
+            delta.normal = glm::vec3(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]);
+            if (glm::dot(delta.position, delta.position) > 1e-13f ||
+                glm::dot(delta.normal, delta.normal) > 1e-8f) {
+                delta.vertex = static_cast<std::uint32_t>(firstVertex + v);
+                target.deltas.push_back(delta);
+            }
+        }
+        out.push_back(std::move(target));
+    }
+    return true;
+}
+
 } // namespace
 
 bool Model::load(const std::string& path, std::string* error) {
@@ -321,56 +439,6 @@ bool Model::load(const std::string& path, std::string* error) {
     }
 
     buildNodes(data, fresh.nodes, fresh.drawOrder);
-
-    // The hand accessory bones (wrist cuffs/ribbons) were exported as children
-    // of the hands, but their clips never animate them, so every wrist roll
-    // swings/stretches the cuff. Move them under the forearms while preserving
-    // their bind-world transform; the sleeve follows the arm, not the wrist.
-    {
-        auto trs = [](const LocalTRS& t) {
-            glm::mat4 m = glm::translate(glm::mat4(1.0f), t.translation);
-            m *= glm::mat4_cast(t.rotation);
-            return glm::scale(m, t.scale);
-        };
-        std::vector<glm::mat4> restGlobals(fresh.nodes.size(), glm::mat4(1.0f));
-        for (const int idx : fresh.drawOrder) {
-            const Node& n = fresh.nodes[static_cast<std::size_t>(idx)];
-            const glm::mat4 local = trs(n.rest);
-            restGlobals[static_cast<std::size_t>(idx)] =
-                n.parent >= 0 ? restGlobals[static_cast<std::size_t>(n.parent)] * local : local;
-        }
-        auto indexOf = [&fresh](const char* name) {
-            for (std::size_t i = 0; i < fresh.nodes.size(); ++i) {
-                if (fresh.nodes[i].name == name) return static_cast<int>(i);
-            }
-            return -1;
-        };
-        const std::pair<const char*, const char*> moves[] = {
-            {"Bone_029", "mixamorig:LeftForeArm"},
-            {"Bone_030", "mixamorig:RightForeArm"},
-        };
-        for (const auto& [boneName, parentName] : moves) {
-            const int bone = indexOf(boneName);
-            const int parent = indexOf(parentName);
-            if (bone < 0 || parent < 0) continue;
-            const glm::mat4 local =
-                glm::inverse(restGlobals[static_cast<std::size_t>(parent)]) *
-                restGlobals[static_cast<std::size_t>(bone)];
-            glm::mat3 basis(local);
-            glm::vec3 scale(glm::length(basis[0]), glm::length(basis[1]),
-                            glm::length(basis[2]));
-            if (scale.x > 1.0e-6f) basis[0] /= scale.x;
-            if (scale.y > 1.0e-6f) basis[1] /= scale.y;
-            if (scale.z > 1.0e-6f) basis[2] /= scale.z;
-            LocalTRS rest;
-            rest.translation = glm::vec3(local[3]);
-            rest.rotation = glm::normalize(glm::quat_cast(basis));
-            rest.scale = scale;
-            Node& node = fresh.nodes[static_cast<std::size_t>(bone)];
-            node.parent = parent;
-            node.rest = rest;
-        }
-    }
 
     // Locate the skinned mesh node and its skin.
     const cgltf_mesh* mesh = nullptr;
@@ -434,249 +502,70 @@ bool Model::load(const std::string& path, std::string* error) {
         }
     }
 
-    // Single primitive.
-    if (mesh->primitives_count < 1) {
-        return fail("mesh has no primitives");
-    }
-    const cgltf_primitive& prim = mesh->primitives[0];
-    if (prim.type != cgltf_primitive_type_triangles) {
-        return fail("mesh primitive is not GL_TRIANGLES");
-    }
-
-    const cgltf_accessor* aPos =
-        cgltf_find_accessor(&prim, cgltf_attribute_type_position, 0);
-    const cgltf_accessor* aNormal =
-        cgltf_find_accessor(&prim, cgltf_attribute_type_normal, 0);
-    const cgltf_accessor* aUv =
-        cgltf_find_accessor(&prim, cgltf_attribute_type_texcoord, 0);
-    const cgltf_accessor* aJoints =
-        cgltf_find_accessor(&prim, cgltf_attribute_type_joints, 0);
-    const cgltf_accessor* aWeights =
-        cgltf_find_accessor(&prim, cgltf_attribute_type_weights, 0);
-    if (!aPos) {
-        return fail("primitive has no POSITION attribute");
-    }
-    if (!aJoints || !aWeights) {
-        return fail("primitive has no JOINTS_0/WEIGHTS_0; skinning requires them");
-    }
-
-    const std::size_t vertexCount = static_cast<std::size_t>(aPos->count);
-    fresh.primitive.vertices.assign(vertexCount, SkinVertex{});
-    const std::size_t jointCount = fresh.skinJoints.size();
-
-    glm::vec3 computedMin(0.0f);
-    glm::vec3 computedMax(0.0f);
-    bool haveComputed = false;
-
-    for (std::size_t i = 0; i < vertexCount; ++i) {
-        SkinVertex& v = fresh.primitive.vertices[i];
-
-        cgltf_float tmp[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (!cgltf_accessor_read_float(aPos, i, tmp, 3)) {
-            return fail("failed to read POSITION at vertex " + std::to_string(i));
+    // Merge every primitive that uses this skin into one buffer. Each keeps its
+    // own index range so it can be drawn with its own texture.
+    std::vector<const cgltf_image*> images;
+    const cgltf_node* morphNode = nullptr;
+    bool haveBounds = false;
+    for (std::size_t ni = 0; ni < data->nodes_count; ++ni) {
+        const cgltf_node& node = data->nodes[ni];
+        if (!node.mesh || (node.skin && node.skin != skin)) {
+            continue;
         }
-        v.position = glm::vec3(tmp[0], tmp[1], tmp[2]);
-
-        if (aNormal && cgltf_accessor_read_float(aNormal, i, tmp, 3)) {
-            const glm::vec3 n(tmp[0], tmp[1], tmp[2]);
-            v.normal = (glm::length(n) > 1e-8f) ? glm::normalize(n)
-                                                : glm::vec3(0.0f, 1.0f, 0.0f);
-        } else {
-            v.normal = glm::vec3(0.0f, 1.0f, 0.0f);
-        }
-
-        if (aUv && cgltf_accessor_read_float(aUv, i, tmp, 2)) {
-            v.uv = glm::vec2(tmp[0], tmp[1]);
-        } else {
-            v.uv = glm::vec2(0.0f);
-        }
-
-        cgltf_uint jointIdx[4] = {0u, 0u, 0u, 0u};
-        if (!cgltf_accessor_read_uint(aJoints, i, jointIdx, 4)) {
-            jointIdx[0] = jointIdx[1] = jointIdx[2] = jointIdx[3] = 0u;
-        }
-
-        cgltf_float weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (!cgltf_accessor_read_float(aWeights, i, weights, 4)) {
-            weights[0] = 1.0f;
-            weights[1] = weights[2] = weights[3] = 0.0f;
-        }
-
-        float sum = weights[0] + weights[1] + weights[2] + weights[3];
-        if (sum < 1e-6f || !std::isfinite(sum)) {
-            jointIdx[0] = jointIdx[1] = jointIdx[2] = jointIdx[3] = 0u;
-            weights[0] = 1.0f;
-            weights[1] = weights[2] = weights[3] = 0.0f;
-            sum = 1.0f;
-        }
-
-        for (int k = 0; k < 4; ++k) {
-            if (jointIdx[k] >= jointCount) {
-                weights[k] = 0.0f;
+        for (cgltf_size pi = 0; pi < node.mesh->primitives_count; ++pi) {
+            const cgltf_primitive& prim = node.mesh->primitives[pi];
+            const std::string label = safeName(node.mesh->name);
+            const std::size_t firstVertex = fresh.primitive.vertices.size();
+            SubMesh sub;
+            sub.name = label;
+            std::string message;
+            if (!appendPrimitive(prim, fresh.skinJoints.size(), fresh.primitive, sub, &message)) {
+                return fail(label + ": " + message);
             }
-        }
-        // Drop weights that lost their joint and renormalize.
-        sum = weights[0] + weights[1] + weights[2] + weights[3];
-        if (sum < 1e-6f) {
-            jointIdx[0] = 0u;
-            weights[0] = 1.0f;
-            weights[1] = weights[2] = weights[3] = 0.0f;
-            sum = 1.0f;
-        }
+            for (std::size_t v = firstVertex; v < fresh.primitive.vertices.size(); ++v) {
+                const glm::vec3& position = fresh.primitive.vertices[v].position;
+                fresh.boundsMin = haveBounds ? glm::min(fresh.boundsMin, position) : position;
+                fresh.boundsMax = haveBounds ? glm::max(fresh.boundsMax, position) : position;
+                haveBounds = true;
+            }
 
-        v.joints = glm::uvec4(jointIdx[0], jointIdx[1], jointIdx[2], jointIdx[3]);
-        v.weights = glm::vec4(weights[0] / sum, weights[1] / sum, weights[2] / sum,
-                              weights[3] / sum);
+            // Only the baked base colour is lit; the other maps are never decoded.
+            const cgltf_texture* texture =
+                prim.material
+                    ? prim.material->pbr_metallic_roughness.base_color_texture.texture
+                    : nullptr;
+            const cgltf_image* image = texture ? texture->image : nullptr;
+            const auto known = std::find(images.begin(), images.end(), image);
+            sub.texture = static_cast<int>(known - images.begin());
+            if (known == images.end()) {
+                images.push_back(image);
+                TextureData decoded;
+                if (!image ||
+                    !decodeTextureView(prim.material->pbr_metallic_roughness.base_color_texture,
+                                       decoded)) {
+                    fillSolid(decoded, 255, 255, 255, 255);
+                }
+                fresh.baseColors.push_back(std::move(decoded));
+            }
 
-        if (!haveComputed) {
-            computedMin = v.position;
-            computedMax = v.position;
-            haveComputed = true;
-        } else {
-            computedMin = glm::min(computedMin, v.position);
-            computedMax = glm::max(computedMax, v.position);
+            if (prim.targets_count > 0 && !morphNode) {
+                if (!readMorphs(*node.mesh, prim, firstVertex, fresh.morphs, &message)) {
+                    return fail(label + ": " + message);
+                }
+                morphNode = &node;
+                sub.morphed = true;
+                fresh.morphFirst = static_cast<std::uint32_t>(firstVertex);
+                fresh.morphCount =
+                    static_cast<std::uint32_t>(fresh.primitive.vertices.size() - firstVertex);
+            }
+            fresh.subMeshes.push_back(sub);
         }
     }
-
-    // Indices (u16/u32 via cgltf) or a generated triangle list.
-    if (prim.indices) {
-        const std::size_t indexCount = static_cast<std::size_t>(prim.indices->count);
-        fresh.primitive.indices.resize(indexCount);
-        for (std::size_t i = 0; i < indexCount; ++i) {
-            fresh.primitive.indices[i] =
-                static_cast<std::uint32_t>(cgltf_accessor_read_index(prim.indices, i));
-        }
-    } else {
-        fresh.primitive.indices.resize(vertexCount);
-        for (std::size_t i = 0; i < vertexCount; ++i) {
-            fresh.primitive.indices[i] = static_cast<std::uint32_t>(i);
-        }
-    }
-
-    if (aPos->has_min && aPos->has_max) {
-        fresh.boundsMin = glm::vec3(aPos->min[0], aPos->min[1], aPos->min[2]);
-        fresh.boundsMax = glm::vec3(aPos->max[0], aPos->max[1], aPos->max[2]);
-    } else if (haveComputed) {
-        fresh.boundsMin = computedMin;
-        fresh.boundsMax = computedMax;
+    if (fresh.subMeshes.empty()) {
+        return fail("mesh has no primitives");
     }
     fresh.primitive.boundsMin = fresh.boundsMin;
     fresh.primitive.boundsMax = fresh.boundsMax;
-    fresh.boundsMin = fresh.primitive.boundsMin;
-    fresh.boundsMax = fresh.primitive.boundsMax;
-
-    // Hand skin repair: the wrist accessory bones (Bone_024/025 on the left,
-    // Bone_019/020 on the right) carry most of the hand's skin weights even
-    // though the clips never animate them. That made the hand follow the sleeve
-    // instead of its own wrist bone (the "left hand" dance error). Transfer the
-    // accessory weights on vertices inside the hand to the hand bone; at the
-    // bind pose every joint matrix is identity, so the rest shape is unchanged.
-    {
-        auto trs = [](const LocalTRS& t) {
-            glm::mat4 m = glm::translate(glm::mat4(1.0f), t.translation);
-            m *= glm::mat4_cast(t.rotation);
-            return glm::scale(m, t.scale);
-        };
-        std::vector<glm::mat4> restGlobals(fresh.nodes.size(), glm::mat4(1.0f));
-        for (const int idx : fresh.drawOrder) {
-            const Node& n = fresh.nodes[static_cast<std::size_t>(idx)];
-            const glm::mat4 local = trs(n.rest);
-            restGlobals[static_cast<std::size_t>(idx)] =
-                n.parent >= 0 ? restGlobals[static_cast<std::size_t>(n.parent)] * local : local;
-        }
-        auto nodeOf = [&fresh](const char* name) {
-            for (std::size_t i = 0; i < fresh.nodes.size(); ++i) {
-                if (fresh.nodes[i].name == name) return static_cast<int>(i);
-            }
-            return -1;
-        };
-        auto skinOf = [&fresh, &nodeOf](const char* name) {
-            const int node = nodeOf(name);
-            if (node < 0) return -1;
-            for (std::size_t j = 0; j < fresh.skinJoints.size(); ++j) {
-                if (fresh.skinJoints[j] == node) return static_cast<int>(j);
-            }
-            return -1;
-        };
-        const int lHand = skinOf("mixamorig:LeftHand");
-        const int rHand = skinOf("mixamorig:RightHand");
-        const int lAccA = skinOf("Bone_024");
-        const int lAccB = skinOf("Bone_025");
-        const int rAccA = skinOf("Bone_019");
-        const int rAccB = skinOf("Bone_020");
-        const int lNode = nodeOf("mixamorig:LeftHand");
-        const int rNode = nodeOf("mixamorig:RightHand");
-        const int meshNode = fresh.meshNode;
-        if (lHand >= 0 && rHand >= 0 && lNode >= 0 && rNode >= 0 &&
-            meshNode >= 0 && meshNode < static_cast<int>(fresh.nodes.size())) {
-            const glm::mat4 invMesh =
-                glm::inverse(restGlobals[static_cast<std::size_t>(meshNode)]);
-            const glm::vec3 lPos = glm::vec3(
-                invMesh * restGlobals[static_cast<std::size_t>(lNode)] *
-                glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-            const glm::vec3 rPos = glm::vec3(
-                invMesh * restGlobals[static_cast<std::size_t>(rNode)] *
-                glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-            auto fix = [](SkinVertex& v, const glm::vec3& hand, int handJoint, int a1,
-                          int a2) {
-                if (glm::distance(v.position, hand) > 0.30f) return;
-                bool touched = false;
-                for (int k = 0; k < 4; ++k) {
-                    const int j = static_cast<int>(v.joints[k]);
-                    if (j == a1 || j == a2) {
-                        v.joints[k] = static_cast<unsigned>(handJoint);
-                        touched = true;
-                    }
-                }
-                if (!touched) return;
-                int first = -1;
-                for (int k = 0; k < 4; ++k) {
-                    if (static_cast<int>(v.joints[k]) == handJoint) {
-                        if (first < 0) {
-                            first = k;
-                        } else {
-                            v.weights[first] += v.weights[k];
-                            v.weights[k] = 0.0f;
-                        }
-                    }
-                }
-                const float sum =
-                    v.weights.x + v.weights.y + v.weights.z + v.weights.w;
-                if (sum > 1.0e-6f) {
-                    v.weights /= sum;
-                } else {
-                    v.joints = glm::uvec4(static_cast<unsigned>(handJoint), 0u, 0u, 0u);
-                    v.weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
-                }
-            };
-            for (SkinVertex& v : fresh.primitive.vertices) {
-                fix(v, lPos, lHand, lAccA, lAccB);
-                fix(v, rPos, rHand, rAccA, rAccB);
-            }
-        }
-    }
-
-    // Textures: base color, normal, metallic-roughness. Fall back to 1x1 values.
-    fillSolid(fresh.baseColor, 255, 255, 255, 255);
-    fillSolid(fresh.normal, 128, 128, 255, 255);
-    fillSolid(fresh.metallicRoughness, 255, 255, 255, 255);
-    if (prim.material) {
-        const cgltf_material& material = *prim.material;
-        TextureData decoded;
-        if (decodeTextureView(material.pbr_metallic_roughness.base_color_texture,
-                              decoded)) {
-            fresh.baseColor = std::move(decoded);
-        }
-        decoded = TextureData{};
-        if (decodeTextureView(material.normal_texture, decoded)) {
-            fresh.normal = std::move(decoded);
-        }
-        decoded = TextureData{};
-        if (decodeTextureView(material.pbr_metallic_roughness.metallic_roughness_texture,
-                              decoded)) {
-            fresh.metallicRoughness = std::move(decoded);
-        }
-    }
 
     // Animation clips.
     fresh.clips.clear();
@@ -693,10 +582,22 @@ bool Model::load(const std::string& path, std::string* error) {
                 !src.sampler->output) {
                 continue;
             }
+            if (src.target_path == cgltf_animation_path_type_weights) {
+                const std::size_t rows = src.sampler->input->count;
+                const std::size_t cells = src.sampler->output->count;
+                if (src.target_node == morphNode && cells == rows * fresh.morphs.size()) {
+                    clip.morphTimes.resize(rows);
+                    clip.morphValues.resize(cells);
+                    cgltf_accessor_unpack_floats(src.sampler->input, clip.morphTimes.data(), rows);
+                    cgltf_accessor_unpack_floats(src.sampler->output, clip.morphValues.data(),
+                                                 cells);
+                }
+                continue;
+            }
             bool validPath = false;
             const ChannelPath path = toPath(src.target_path, &validPath);
             if (!validPath) {
-                continue; // weights/morph channels are not used
+                continue;
             }
             const int nodeIdx = static_cast<int>(src.target_node - data->nodes);
             if (nodeIdx < 0 || nodeIdx >= static_cast<int>(fresh.nodes.size())) {
@@ -808,22 +709,30 @@ int Model::findClip(std::string_view name) const {
 
 const Primitive& Model::primitive() const { return impl_->primitive; }
 
-const TextureData& Model::baseColorTexture() const { return impl_->baseColor; }
+const std::vector<SubMesh>& Model::subMeshes() const { return impl_->subMeshes; }
 
-const TextureData& Model::normalTexture() const { return impl_->normal; }
+const std::vector<TextureData>& Model::baseColorTextures() const { return impl_->baseColors; }
 
-const TextureData& Model::metallicRoughnessTexture() const {
-    return impl_->metallicRoughness;
+const std::vector<MorphTarget>& Model::morphTargets() const { return impl_->morphs; }
+
+int Model::findMorph(std::string_view name) const {
+    for (std::size_t i = 0; i < impl_->morphs.size(); ++i) {
+        if (impl_->morphs[i].name == name) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
 }
 
+std::uint32_t Model::morphFirstVertex() const { return impl_->morphFirst; }
+
+std::uint32_t Model::morphVertexCount() const { return impl_->morphCount; }
+
 void Model::releaseTextureData() {
-    auto release = [](TextureData& tex) {
-        tex.pixels.clear();
-        tex.pixels.shrink_to_fit();
-    };
-    release(impl_->baseColor);
-    release(impl_->normal);
-    release(impl_->metallicRoughness);
+    for (TextureData& texture : impl_->baseColors) {
+        texture.pixels.clear();
+        texture.pixels.shrink_to_fit();
+    }
 }
 
 glm::vec3 Model::boundsMin() const { return impl_->boundsMin; }
@@ -933,6 +842,35 @@ void Model::sampleClip(int clipIndex, float timeSeconds, std::vector<LocalTRS>& 
     }
 }
 
+void Model::sampleClipMorphs(int clipIndex, float timeSeconds,
+                             std::vector<float>& weights) const {
+    const std::size_t targets = impl_->morphs.size();
+    weights.assign(targets, 0.0f);
+    if (clipIndex < 0 || clipIndex >= clipCount()) {
+        return;
+    }
+    const Clip& clip = impl_->clips[static_cast<std::size_t>(clipIndex)];
+    if (clip.morphTimes.empty() || clip.duration <= 0.0f) {
+        return;
+    }
+    float t = std::fmod(timeSeconds, clip.duration);
+    if (t < 0.0f) {
+        t += clip.duration;
+    }
+    const auto next = std::upper_bound(clip.morphTimes.begin(), clip.morphTimes.end(), t);
+    const auto last = static_cast<std::ptrdiff_t>(clip.morphTimes.size()) - 1;
+    const auto i1 = std::min<std::ptrdiff_t>(next - clip.morphTimes.begin(), last);
+    const auto i0 = std::max<std::ptrdiff_t>(i1 - 1, 0);
+    const float t0 = clip.morphTimes[static_cast<std::size_t>(i0)];
+    const float span = clip.morphTimes[static_cast<std::size_t>(i1)] - t0;
+    const float alpha = span > 1e-8f ? glm::clamp((t - t0) / span, 0.0f, 1.0f) : 0.0f;
+    const float* a = clip.morphValues.data() + static_cast<std::size_t>(i0) * targets;
+    const float* b = clip.morphValues.data() + static_cast<std::size_t>(i1) * targets;
+    for (std::size_t k = 0; k < targets; ++k) {
+        weights[k] = a[k] + (b[k] - a[k]) * alpha;
+    }
+}
+
 void Model::computeGlobals(const std::vector<LocalTRS>& locals,
                            std::vector<glm::mat4>& globals) const {
     const std::size_t count = std::min(locals.size(), impl_->nodes.size());
@@ -998,10 +936,8 @@ std::string Model::stats() const {
     out << "bounds: min (" << impl_->boundsMin.x << ", " << impl_->boundsMin.y << ", "
         << impl_->boundsMin.z << ") max (" << impl_->boundsMax.x << ", "
         << impl_->boundsMax.y << ", " << impl_->boundsMax.z << ")\n";
-    out << "textures: base " << impl_->baseColor.width << "x" << impl_->baseColor.height
-        << " normal " << impl_->normal.width << "x" << impl_->normal.height
-        << " metallicRoughness " << impl_->metallicRoughness.width << "x"
-        << impl_->metallicRoughness.height << "\n";
+    out << "parts: " << impl_->subMeshes.size() << "  textures: " << impl_->baseColors.size()
+        << "  face shapes: " << impl_->morphs.size() << "\n";
     out << "clips: " << impl_->clips.size();
     for (const Clip& clip : impl_->clips) {
         out << "\n  " << clip.name << "  " << clip.duration << " s, "

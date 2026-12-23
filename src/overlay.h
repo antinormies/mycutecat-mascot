@@ -26,9 +26,13 @@ public:
     // Longer texts wrap at a readable width; keep copy short.
     void say(const std::string& utf8, double nowSeconds, float holdSeconds);
 
+    // Like say(), but replaces the visible and queued bubbles at once.
+    void show(const std::string& utf8, double nowSeconds, float holdSeconds);
+
     // Spawns 1..8 floating glyphs near the head.
     void emit(OverlayGlyph glyph, double nowSeconds, int count = 1);
     void clear();
+    void clearBubbles(); // keeps floating glyphs
 
     void update(double nowSeconds);
 

@@ -1,0 +1,49 @@
+{
+  "height": 1.12,
+  "faceTriangles": 16000, "bodyTriangles": 34000,
+  "faceBox": [-0.30, 0.30, 0.18, 0.68, 0.12],
+  "joints": {
+    "Hips":     [null,       [0.02, -0.42, 0.08]],
+    "Spine":    ["Hips",     [0.02, -0.25, 0.08]],
+    "Chest":    ["Spine",    [0.01, -0.08, 0.06]],
+    "Neck":     ["Chest",    [0.00,  0.12, 0.05]],
+    "Head":     ["Neck",     [0.00,  0.20, 0.03]],
+    "HairL":    ["Head",     [0.36,  0.42, 0.05]],
+    "HairR":    ["Head",     [-0.33, 0.42, 0.02]],
+    "HairBack": ["Head",     [0.02,  0.42, -0.25]],
+    "Skirt":    ["Hips",     [0.02, -0.28, 0.08]],
+    "Tail":     ["Hips",     [0.05, -0.27, -0.19]],
+    "ArmL":     ["Chest",    [0.20,  0.05, 0.17]],
+    "ForearmL": ["ArmL",     [0.33, -0.02, 0.235]],
+    "HandL":    ["ForearmL", [0.48, -0.09, 0.315]],
+    "ArmR":     ["Chest",    [-0.19, 0.05, -0.02]],
+    "ForearmR": ["ArmR",     [-0.32, -0.02, -0.08]],
+    "HandR":    ["ForearmR", [-0.48, -0.09, -0.137]],
+    "LegL":     ["Hips",     [0.11, -0.46, 0.17]],
+    "ShinL":    ["LegL",     [0.185, -0.70, 0.115]],
+    "FootL":    ["ShinL",    [0.272, -0.87, 0.02]],
+    "LegR":     ["Hips",     [-0.11, -0.46, 0.11]],
+    "ShinR":    ["LegR",     [-0.115, -0.70, 0.10]],
+    "FootR":    ["ShinR",    [-0.112, -0.88, 0.12]]
+  },
+  "capsules": {
+    "ArmL": ["ArmL", "ForearmL", 0.10], "ForearmL": ["ForearmL", "HandL", 0.13], "HandL": ["HandL", [0.60, -0.09, 0.36], 0.11],
+    "ArmR": ["ArmR", "ForearmR", 0.10], "ForearmR": ["ForearmR", "HandR", 0.13], "HandR": ["HandR", [-0.60, -0.08, -0.175], 0.11],
+    "LegL": ["LegL", "ShinL", 0.10], "ShinL": ["ShinL", "FootL", 0.10], "FootL": ["FootL", [0.26, -0.97, 0.12], 0.13],
+    "LegR": ["LegR", "ShinR", 0.10], "ShinR": ["ShinR", "FootR", 0.10], "FootR": ["FootR", [-0.13, -0.96, 0.24], 0.13],
+    "Tail": ["Tail", [0.045, -0.35, -0.44], 0.05]
+  },
+  "trunk": {"Hips": -0.42, "Spine": -0.22, "Chest": -0.04},
+  "trunkCapsules": [[[0.02, -0.45, 0.09], [0.01, 0.02, 0.06], 0.20]],
+  "legTop": -0.535,
+  "armTop": 0.14,
+  "skirt": [-0.30, -0.54],
+  "hair": {"color": "pink", "minY": 0.05, "maxAbsX": 0.56, "sway": [0.45, 0.10]},
+  "neck": [0.08, 0.19],
+  "smooth": 14,
+  "eyes": [
+    {"c": [0.163, 0.463], "r": [0.086, 0.086], "lash": 0.022, "fold": 0.03, "margin": 0, "tolerance": 0.034},
+    {"c": [-0.135, 0.449], "r": [0.084, 0.085], "lash": 0.022, "fold": 0.030}
+  ],
+  "mouth": {"c": 0.013, "rx": 0.070, "top": 0.354, "bottom": 0.243, "chin": 0.226, "smile": 0.024, "minZ": 0.16}
+}

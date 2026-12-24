@@ -18,6 +18,11 @@ echo "==> Installing to $PREFIX"
 install -d "$PREFIX/bin" "$PREFIX/share" "$BIN_DIR" "$APP_DIR" "$AUTOSTART_DIR"
 install -m755 "$ROOT/build/catmascot" "$PREFIX/bin/catmascot"
 install -m644 "$ROOT/assets/cat.glb" "$PREFIX/share/cat.glb"
+for who in mother daughter; do
+    if [[ -f "$ROOT/assets/family/$who.glb" ]]; then
+        install -Dm644 "$ROOT/assets/family/$who.glb" "$PREFIX/share/family/$who.glb"
+    fi
+done
 
 echo "==> Desktop entry + autostart"
 sed "s|/home/dani/.local/bin/catmascot|$BIN_DIR/catmascot|g" \

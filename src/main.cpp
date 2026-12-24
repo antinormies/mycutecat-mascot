@@ -20,6 +20,7 @@
 #include "chat.h"
 #include "config.h"
 #include "director.h"
+#include "family_window.h"
 #include "ipc.h"
 #include "keys.h"
 #include "model.h"
@@ -35,6 +36,7 @@ using cm::kMaxZoom;
 using cm::kMinZoom;
 
 constexpr double kDoubleClick = 0.45; // seconds
+constexpr double kNapAfter = 180.0;   // seconds without the person
 constexpr float kPetSpeed = 0.6f;     // head strokes, in head widths per second
 
 struct CliOptions {
@@ -58,6 +60,7 @@ struct App {
     cm::AudioMonitor audio;
     cm::Reactor reactor;
     cm::IpcServer ipc;
+    cm::FamilyWindow family;
 
     std::string modelPath;
     std::string initialCommand;
@@ -70,6 +73,7 @@ struct App {
     GtkWidget* musicItem = nullptr;
     GtkWidget* chatItem = nullptr;
     GtkWidget* chatterItem = nullptr;
+    GtkWidget* familyItem = nullptr;
     GtkWidget* statusItem = nullptr;
     GtkWidget* autostartItem = nullptr;
     GtkWidget* onTopItem = nullptr;
@@ -113,6 +117,12 @@ struct App {
     guint firstBubbleSource = 0;
     guint typingWarnSource = 0;
     guint configSaveId = 0;
+
+    // The daughter's games with her.
+    double friendPetUntil = 0.0; // the daughter strokes her head, not the person
+    double lastPerson = -1.0;    // last sign of the person at the computer
+    int lastPointerX = 0;
+    int lastPointerY = 0;
 
     double lastTick = 0.0;
     double lastDraw = 0.0;
@@ -467,6 +477,47 @@ void setMusicEnabled(App& app, bool enabled) {
 }
 
 // ---------------------------------------------------------------------------
+// The mother and daughter
+// ---------------------------------------------------------------------------
+
+// Shows or hides them. False when they were wanted but no model is usable.
+bool showFamily(App& app, bool show) {
+    if (!show) {
+        app.family.close();
+        return true;
+    }
+    cm::Config& c = app.config;
+    if (c.motherZoom <= 0.0f) c.motherZoom = c.zoom;
+    if (c.daughterZoom <= 0.0f) c.daughterZoom = c.zoom;
+    app.family.setLayout({c.motherX, c.motherLift, c.motherZoom, c.daughterZoom});
+    app.family.onLayoutChanged([&app] {
+        const cm::FamilyLayout now = app.family.layout();
+        app.config.motherX = now.motherX;
+        app.config.motherLift = now.motherLift;
+        app.config.motherZoom = now.motherZoom;
+        app.config.daughterZoom = now.daughterZoom;
+        scheduleConfigSave(app);
+    });
+    app.family.setClickable(c.clickable);
+    app.family.setOnTop(c.alwaysOnTop);
+    std::string error;
+    const bool shown = app.family.open(app.config.resolveMotherPath(),
+                                       app.config.resolveDaughterPath(), &error);
+    if (!error.empty()) {
+        std::fprintf(stderr, "catmascot: family: %s\n", error.c_str());
+    }
+    return shown;
+}
+
+bool setFamilyEnabled(App& app, bool enabled) {
+    const bool ok = showFamily(app, enabled);
+    app.config.familyEnabled = enabled && ok;
+    saveConfig(app);
+    updateMenuState(app);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
 // Window construction
 // ---------------------------------------------------------------------------
 
@@ -521,6 +572,13 @@ void onMenuChatter(GtkCheckMenuItem* item, gpointer data) {
     saveConfig(app);
 }
 
+void onMenuFamily(GtkCheckMenuItem* item, gpointer data) {
+    App& app = *static_cast<App*>(data);
+    if (!app.updatingMenu) {
+        setFamilyEnabled(app, gtk_check_menu_item_get_active(item) != FALSE);
+    }
+}
+
 void onMenuAutostart(GtkCheckMenuItem* item, gpointer data) {
     App& app = *static_cast<App*>(data);
     if (app.updatingMenu) {
@@ -545,6 +603,7 @@ void onMenuOnTop(GtkCheckMenuItem* item, gpointer data) {
     if (app.window) {
         gtk_window_set_keep_above(GTK_WINDOW(app.window), app.config.alwaysOnTop);
     }
+    app.family.setOnTop(app.config.alwaysOnTop);
     saveConfig(app);
 }
 
@@ -576,6 +635,7 @@ void onMenuQuit(GtkMenuItem*, gpointer data) {
 }
 
 void updateMenuState(App& app) {
+    app.family.setPaused(app.paused);
     if (!app.menu) {
         return;
     }
@@ -599,6 +659,9 @@ void updateMenuState(App& app) {
         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(app.chatterItem),
                                        app.config.chatterEnabled);
         gtk_widget_set_sensitive(app.chatterItem, app.config.chatEnabled);
+    }
+    if (app.familyItem) {
+        gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(app.familyItem), app.family.isOpen());
     }
     if (app.statusItem) {
         const std::string label = "Chat: " + app.director.status();
@@ -665,6 +728,10 @@ GtkWidget* makeMenu(App& app) {
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), app.statusItem);
 
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+
+    app.familyItem = gtk_check_menu_item_new_with_label("Mother and daughter");
+    g_signal_connect(app.familyItem, "toggled", G_CALLBACK(onMenuFamily), &app);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), app.familyItem);
 
     app.autostartItem = gtk_check_menu_item_new_with_label("Start at login");
     g_signal_connect(app.autostartItem, "toggled", G_CALLBACK(onMenuAutostart), &app);
@@ -1030,11 +1097,95 @@ void updateTouch(App& app, double now, double dt) {
     }
 }
 
+// The cat's side of the daughter's games. The person always comes first: while
+// she types along, talks or is touched, the cat plays nobody else's game.
+void updateFriends(App& app, double now) {
+    if (app.friendPetUntil > 0.0 && now > app.friendPetUntil) {
+        app.friendPetUntil = 0.0;
+        app.animator.setPetted(false);
+    }
+    if (!app.family.isOpen()) {
+        return;
+    }
+    const cm::MascotMode mode = app.animator.mode();
+    const bool friendPets = app.friendPetUntil > 0.0;
+    cm::CatView cat;
+    cat.present = app.window && !app.hidden;
+    if (cat.present) {
+        const GdkRectangle work = primaryWorkArea();
+        int x = 0;
+        int y = 0;
+        gtk_window_get_position(GTK_WINDOW(app.window), &x, &y);
+        const int scale = std::max(1, gtk_widget_get_scale_factor(app.window));
+        cat.x = (static_cast<float>(x - work.x) + static_cast<float>(app.logicalWidth) * 0.5f) *
+                static_cast<float>(scale);
+    }
+    cat.metre = cm::pixelsPerMetre(app.config.zoom);
+    cat.headY = app.animator.headWorld().y * cat.metre;
+    cat.busy = app.dragging || app.director.conversing() || mode == cm::MascotMode::Typing ||
+               mode == cm::MascotMode::Listen || mode == cm::MascotMode::Think ||
+               mode == cm::MascotMode::Talk || mode == cm::MascotMode::Held ||
+               (mode == cm::MascotMode::Petted && !friendPets);
+    cat.asleep = mode == cm::MascotMode::Sleep;
+    cat.dancing = mode == cm::MascotMode::Dance || mode == cm::MascotMode::Sing;
+    app.family.setCat(cat);
+
+    for (const cm::CatRequest& wish : app.family.takeCatRequests()) {
+        if (!cat.present || cat.busy || cat.asleep) {
+            continue;
+        }
+        const char* side = wish.side < 0.0f ? "left" : "right";
+        app.animator.look(side, now, wish.seconds + 1.5);
+        switch (wish.cue) {
+        case cm::CatCue::Look: break;
+        case cm::CatCue::Petted:
+            app.friendPetUntil = now + wish.seconds;
+            app.animator.setPetted(true);
+            app.overlay.emit(cm::OverlayGlyph::Heart, now, 2);
+            break;
+        case cm::CatCue::Startled:
+            app.animator.act("surprised", now, wish.seconds);
+            app.animator.setEmotion("surprised", now, wish.seconds);
+            app.overlay.emit(cm::OverlayGlyph::Bang, now, 1);
+            break;
+        case cm::CatCue::Cheer:
+            app.animator.act("cheer", now, wish.seconds);
+            app.animator.setEmotion("happy", now, wish.seconds + 1.0);
+            break;
+        case cm::CatCue::Laugh:
+            app.animator.act("laugh", now, wish.seconds);
+            app.animator.setEmotion("laughing", now, wish.seconds);
+            break;
+        case cm::CatCue::Dance:
+            app.animator.act("dance", now, wish.seconds);
+            app.animator.setEmotion("happy", now, wish.seconds);
+            app.overlay.emit(cm::OverlayGlyph::Note, now, 3);
+            break;
+        case cm::CatCue::Flee:
+            app.animator.walk(-wish.side, true, now, wish.seconds);
+            app.animator.setEmotion("excited", now, wish.seconds);
+            break;
+        }
+        if (!wish.say.empty()) {
+            app.overlay.say(wish.say, now, 2.0f);
+        }
+    }
+
+    // Her games keep the cat awake; left alone by the person she still naps.
+    if (mode == cm::MascotMode::Idle && !app.dragging && now - app.lastPerson > kNapAfter) {
+        app.animator.act("sleep", now);
+    }
+}
+
 void updateFrame(App& app, double now, double dt) {
+    if (app.lastPerson < 0.0) {
+        app.lastPerson = now;
+    }
     // Typing: drain the listener (thread-safe, never blocks).
     for (const cm::KeyEvent& event : app.keys.drain()) {
         if (event.pressed && !event.repeat) {
             ++app.keyCount;
+            app.lastPerson = now;
         }
         app.reactor.feedKey(event, now);
     }
@@ -1079,6 +1230,11 @@ void updateFrame(App& app, double now, double dt) {
             int pointerY = 0;
             if (pointer && app.window) {
                 gdk_device_get_position(pointer, nullptr, &pointerX, &pointerY);
+                if (pointerX != app.lastPointerX || pointerY != app.lastPointerY) {
+                    app.lastPointerX = pointerX;
+                    app.lastPointerY = pointerY;
+                    app.lastPerson = now;
+                }
                 int windowX = 0;
                 int windowY = 0;
                 gtk_window_get_position(GTK_WINDOW(app.window), &windowX, &windowY);
@@ -1104,6 +1260,7 @@ void updateFrame(App& app, double now, double dt) {
     if (!app.paused) {
         app.director.update(now, app.audioStatus, musicOn);
         updateTouch(app, now, dt);
+        updateFriends(app, now);
     }
     app.animator.update(inputs);
     if (!app.paused) {
@@ -1206,14 +1363,14 @@ std::string statusLine(App& app) {
     char buffer[256];
     std::snprintf(buffer, sizeof(buffer),
                   "status mode=%s emotion=%s paused=%d typing=%s music=%s zoom=%.2f keys=%llu "
-                  "heard=%d chat=%s",
+                  "heard=%d chat=%s family=%s",
                   modeName(app.animator.mode()), app.animator.emotion().c_str(),
                   app.paused ? 1 : 0, app.config.typingEnabled ? "on" : "off",
                   app.config.musicEnabled ? "on" : "off",
                   static_cast<double>(app.config.zoom),
                   static_cast<unsigned long long>(app.keyCount),
                   (app.config.musicEnabled && app.audioStatus.music) ? 1 : 0,
-                  app.director.status().c_str());
+                  app.director.status().c_str(), app.family.isOpen() ? "on" : "off");
     return buffer;
 }
 
@@ -1257,6 +1414,7 @@ std::string handleCommand(App& app, const std::string& raw) {
     if (word == "status") {
         return statusLine(app);
     }
+    app.lastPerson = now;
     if (word == "poke") {
         app.director.poke(now);
         return "ok";
@@ -1271,6 +1429,33 @@ std::string handleCommand(App& app, const std::string& raw) {
     if (word == "chat") {
         openChat(app, GDK_CURRENT_TIME);
         return "ok";
+    }
+    if (word == "family") {
+        const std::string what = lower(rest);
+        if (what == "status") {
+            return app.family.status();
+        }
+        if (what == "talk") {
+            return app.family.talk() ? "ok" : "err family-is-off";
+        }
+        if (what.rfind("play ", 0) == 0) {
+            if (app.family.play(trim(what.substr(5)))) {
+                return "ok";
+            }
+            std::string names;
+            for (const std::string& name : cm::Play::activities()) {
+                names += " " + name;
+            }
+            return "err games:" + names;
+        }
+        if (!what.empty() && what != "on" && what != "off" && what != "toggle") {
+            return "err use on, off, toggle, talk, play <game> or status";
+        }
+        const bool show = what == "on" || (what != "off" && !app.family.isOpen());
+        if (!setFamilyEnabled(app, show)) {
+            return "err no-family-model";
+        }
+        return show ? "shown" : "hidden";
     }
     if (word == "act") {
         const std::string action = cm::resolveAction(rest);
@@ -1339,6 +1524,7 @@ void shutdownApp(App& app) {
 
     // Stop the producers before the GL context goes away.
     app.ipc.stop();
+    app.family.close();
     app.director.stop();
     app.chat.reset();
     app.keys.stop();
@@ -1372,6 +1558,7 @@ void printUsage(FILE* out) {
                  "  --act <name>    perform an action (wave, laugh, heart, bow, ...)\n"
                  "  --emotion <n>   show an emotion (happy, sad, shy, smug, ...)\n"
                  "  --say <text>    show a speech bubble\n"
+                 "  --family [on|off|toggle|talk|play <game>]  the mother and daughter\n"
                  "  --dance --sing --jump --walk --run --sleep --wake\n"
                  "  --pause --resume --toggle --status --quit\n"
                  "  --debug         verbose diagnostics on stderr\n"
@@ -1413,6 +1600,11 @@ bool parseCli(int argc, char** argv, CliOptions* options) {
             options->command = "run";
         } else if (arg == "--chat") {
             options->command = "chat";
+        } else if (arg == "--family") {
+            options->command = "family";
+            for (; i + 1 < argc; ++i) {
+                options->command += std::string(" ") + argv[i + 1];
+            }
         } else if (arg == "--say" || arg == "--ask" || arg == "--act" || arg == "--emotion") {
             std::string text;
             for (int j = i + 1; j < argc; ++j) {
@@ -1627,6 +1819,11 @@ int main(int argc, char** argv) {
     placeWindow(app);
     gtk_widget_show_all(app.window);
     applyInputShape(app);
+
+    // Before a --family command runs, so that it acts on the saved state.
+    if (app.config.familyEnabled) {
+        showFamily(app, true);
+    }
 
     app.lastTick = nowSeconds();
     app.lastDraw = 0.0;

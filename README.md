@@ -21,6 +21,11 @@ except chat, which goes to one configured gateway and can be switched off.
 - **Music**: finds the tempo, dances on the beat, picks one of seven styles that fits the
   energy (sway, ballet, cute, groove, idol pop, hip-hop, headbang), and sings now and then.
   Her head, ears and tail follow the beat too, and notes float up. Speech is told apart from music: she listens instead of dancing.
+- **Mother and daughter** (optional): a mother sits on her log, and her daughter runs around the
+  bottom of the desktop. The daughter plays with the others, never with you: she pets the cat,
+  plays tag, says boo, dances, jumps, and runs back to tell her mother. While you type, chat with
+  or touch the cat, she leaves the cat to you. Drag either of them to move her; scroll or
+  right-drag up and down to resize. Their small talk is local, so nothing goes online.
 - **Typing reactions**: she types along calmly, with short local quips. Keystrokes never leave
   the machine.
 - **Idle life**: looks around, follows the mouse, stretches, gets bored, then falls asleep after
@@ -80,6 +85,8 @@ catmascot --wake
 catmascot --pause
 catmascot --resume
 catmascot --toggle     # hide/show
+catmascot --family toggle   # mother and daughter: on, off, toggle, talk, status
+catmascot --family play tag # start one of the daughter's games
 catmascot --quit
 ```
 
@@ -98,6 +105,13 @@ always_on_top=1
 clickable=1
 chat=1              # talk through the gateway
 chatter=0           # 1: she may start talking herself (uses credits)
+family=1            # mother and daughter
+mother_x=0.07       # where she sits, 0..1 of the screen width
+mother_lift=0       # height above the bottom edge, 0..1 of the screen height
+mother_zoom=1.0     # 0.5 .. 2
+daughter_zoom=1.0   # 0.5 .. 2
+# mother_model=/path/to/mother.glb
+# daughter_model=/path/to/daughter.glb
 # gateway_url=https://gateway.dream-team.works
 # model=/path/to/other.glb
 ```
@@ -124,6 +138,11 @@ herself, at most every 5 minutes and 30 times a day.
   shapes are blended on the CPU (`src/model.cpp`, `src/render.cpp`).
 - **Animation** (`src/anim.cpp`): crossfades body clips by priority (held, petted, gesture,
   conversation, typing, music, idle) and layers gaze, emotion, blinking and lip-sync on top.
+- **Family**: `src/family_window.cpp` gives each of them a window, `src/play.cpp` picks the
+  daughter's games, `src/family.cpp` runs the conversations from `src/smalltalk.cpp`, and
+  `src/human.cpp` moves the bodies without any clips: springs, leg
+  IK, gaze and speech. Models come from `assets/family/`; whoever is missing is left out. See
+  `tools/family/README.md` to rig one.
 - **Mind**: `src/brain.cpp` streams from the gateway, `src/reply.cpp` turns any reply (tags,
   `*actions*`, Markdown, JSON) into clean cues, `src/director.cpp` performs them.
 - **Senses**: `/dev/input` keyboards via `libevdev` + `xkbcommon`; output audio via
@@ -164,4 +183,4 @@ licensed.
 - She speaks in bubbles; there is no voice.
 - Her eyes follow the mouse only where XWayland can see it, which is mostly over X11 windows.
 - Music detection was tuned on synthetic songs and short voice clips; odd material can fool it.
-- The model `assets/cat.glb` belongs to its owner; no licence to reuse it is given here.
+- The models in `assets/` belong to their owners; no licence to reuse them is given here.

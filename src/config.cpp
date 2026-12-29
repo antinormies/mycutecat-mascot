@@ -54,6 +54,33 @@ float parseFloat(const std::string& value, float fallback) {
     }
 }
 
+// First existing file of: the override, then `name` next to the installed
+// binary, in the repo, and in the working directory.
+std::string findAsset(const std::vector<std::string>& overrides, const std::string& name) {
+    std::vector<std::string> candidates;
+    for (const std::string& path : overrides) {
+        if (!path.empty()) {
+            candidates.push_back(path);
+        }
+    }
+    const std::string dir = Config::exeDir();
+    if (!dir.empty()) {
+        for (const char* place : {"/../share/", "/assets/", "/../assets/", "/../../assets/"}) {
+            candidates.push_back(dir + place + name);
+        }
+    }
+    candidates.push_back("assets/" + name);
+    candidates.push_back(name);
+
+    std::error_code ec;
+    for (const std::string& candidate : candidates) {
+        if (fs::is_regular_file(candidate, ec)) {
+            return fs::weakly_canonical(candidate, ec).string();
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 std::string Config::configDir() {
@@ -140,6 +167,20 @@ bool Config::load(std::string* error) {
             gatewayUrl = value;
         } else if (key == "model") {
             modelPath = value;
+        } else if (key == "family") {
+            familyEnabled = parseBool(value, familyEnabled);
+        } else if (key == "mother_model") {
+            motherPath = value;
+        } else if (key == "daughter_model") {
+            daughterPath = value;
+        } else if (key == "mother_x") {
+            motherX = parseFloat(value, motherX);
+        } else if (key == "mother_lift") {
+            motherLift = parseFloat(value, motherLift);
+        } else if (key == "mother_zoom") {
+            motherZoom = parseFloat(value, motherZoom);
+        } else if (key == "daughter_zoom") {
+            daughterZoom = parseFloat(value, daughterZoom);
         }
     }
 
@@ -147,6 +188,13 @@ bool Config::load(std::string* error) {
     if (!std::isfinite(zoom)) zoom = 1.0f;
     xFrac = std::clamp(xFrac, 0.08f, 0.92f);
     zoom = std::clamp(zoom, 0.75f, 1.25f);
+    if (!std::isfinite(motherX)) motherX = 0.07f;
+    if (!std::isfinite(motherLift)) motherLift = 0.0f;
+    motherX = std::clamp(motherX, 0.0f, 1.0f);
+    motherLift = std::clamp(motherLift, 0.0f, 1.0f);
+    for (float* size : {&motherZoom, &daughterZoom}) {
+        *size = std::isfinite(*size) && *size > 0.0f ? std::clamp(*size, 0.5f, 2.0f) : 0.0f;
+    }
     return true;
 }
 
@@ -182,9 +230,20 @@ bool Config::save(std::string* error) const {
             << "clickable=" << (clickable ? 1 : 0) << "\n"
             << "chat=" << (chatEnabled ? 1 : 0) << "\n"
             << "chatter=" << (chatterEnabled ? 1 : 0) << "\n"
-            << "gateway_url=" << gatewayUrl << "\n";
+            << "gateway_url=" << gatewayUrl << "\n"
+            << "family=" << (familyEnabled ? 1 : 0) << "\n"
+            << "mother_x=" << motherX << "\n"
+            << "mother_lift=" << motherLift << "\n"
+            << "mother_zoom=" << motherZoom << "\n"
+            << "daughter_zoom=" << daughterZoom << "\n";
         if (!modelPath.empty()) {
             out << "model=" << modelPath << "\n";
+        }
+        if (!motherPath.empty()) {
+            out << "mother_model=" << motherPath << "\n";
+        }
+        if (!daughterPath.empty()) {
+            out << "daughter_model=" << daughterPath << "\n";
         }
         if (!out) {
             if (error) {
@@ -249,31 +308,15 @@ bool Config::setAutostart(bool enabled, std::string* error) const {
 }
 
 std::string Config::resolveModelPath() const {
-    std::vector<std::string> candidates;
-    if (!modelPath.empty()) {
-        candidates.push_back(modelPath);
-    }
-    const char* env = std::getenv("CATMASCOT_MODEL");
-    if (env && *env) {
-        candidates.emplace_back(env);
-    }
-    const std::string dir = exeDir();
-    if (!dir.empty()) {
-        candidates.push_back(dir + "/../share/cat.glb");
-        candidates.push_back(dir + "/assets/cat.glb");
-        candidates.push_back(dir + "/../assets/cat.glb");
-        candidates.push_back(dir + "/../../assets/cat.glb");
-    }
-    candidates.emplace_back("assets/cat.glb");
-    candidates.emplace_back("cat.glb");
+    return findAsset({modelPath, envOr("CATMASCOT_MODEL", "")}, "cat.glb");
+}
 
-    std::error_code ec;
-    for (const std::string& candidate : candidates) {
-        if (fs::is_regular_file(candidate, ec)) {
-            return fs::weakly_canonical(candidate, ec).string();
-        }
-    }
-    return {};
+std::string Config::resolveMotherPath() const {
+    return findAsset({motherPath}, "family/mother.glb");
+}
+
+std::string Config::resolveDaughterPath() const {
+    return findAsset({daughterPath}, "family/daughter.glb");
 }
 
 } // namespace cm
